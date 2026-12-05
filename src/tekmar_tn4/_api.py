@@ -3,6 +3,7 @@
 from ._bridge_diagnostics import ErrorReason, ErrorSource
 from ._capture import GatewayTraceGap
 from ._firmware_info import FirmwareInfo, FirmwareTarget
+from ._slot_directory import CacheNotice
 from ._wire import GatewayEndpoint
 from .alert_inputs import ALERT_INPUT_METHOD, AlertInput, AlertInputReading
 from .block_cache import (
@@ -10,7 +11,6 @@ from .block_cache import (
     BlockCacheSnapshot,
     BlockCacheStats,
     CachedBlock,
-    CacheNotice,
     ReadDiscoveredChange,
     SlotChange,
 )
@@ -446,6 +446,7 @@ from .state import (
     is_topology_message,
     require_device_support,
 )
+from .status_cache import CachedStatus, StatusCache, StatusCacheStats, StatusSnapshot
 from .traffic import DeviceTraffic, FrameCounts, PortTraffic, TrafficCounters
 from .transport import (
     NullTransport,
@@ -526,6 +527,7 @@ __all__ = [
     "BroadcastResult",
     "CacheNotice",
     "CachedBlock",
+    "CachedStatus",
     "CaptureGap",
     "CaptureRecord",
     "ClimateChange",
@@ -766,7 +768,10 @@ __all__ = [
     "StageDemand",
     "StageSelection",
     "StageSetup",
+    "StatusCache",
+    "StatusCacheStats",
     "StatusRequest",
+    "StatusSnapshot",
     "Stock485Record",
     "StockFirmwareError",
     "StoredSetpointTarget",

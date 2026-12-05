@@ -51,6 +51,29 @@ state, not proof a device is online or that a write was applied. See the
 [firmware reference](https://github.com/jameshilliard/tekmar-tn4-firmware/blob/master/docs/block-cache.md)
 for capacity limits and how to interpret read-discovered differences.
 
+## MCU operating samples
+
+On a custom gateway advertising `BridgeFeature.NORMAL_STATUS_CACHE`, await
+`manager.status_cache.stats()` or iterate `manager.status_cache.rows()` for
+last-observed values without transmitting on tN4. To subscribe:
+
+```python
+from tekmar_tn4 import StatusSnapshot
+
+async with manager.watch_status_cache() as updates:
+    async for update in updates:
+        if isinstance(update, StatusSnapshot):
+            by_slot = {row.slot: row for row in update.rows}
+        else:
+            by_slot[update.slot] = update
+```
+
+A snapshot **replaces** prior rows. Each row carries a source path, uptime
+timestamp, capture-gap flag and typed tN4 message. Snowmelt replies are
+merged per key. Identical reports refresh the MCU timestamp silently; read
+the directory again for its current timestamp. A cache hit is not a fresh
+device read or a command confirmation.
+
 ## Status services
 
 Use `read-status` for one service or `NativeMonitor` for a continuing observation.

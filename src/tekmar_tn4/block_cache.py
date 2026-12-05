@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import Enum, IntEnum
+from enum import IntEnum
 from struct import Struct
 from typing import TYPE_CHECKING
 
-from ._directory_watch import checkpoints
+from ._slot_directory import CacheNotice, SlotDirectory
 from .constants import TN4_PORTS
 from .devices.state import Tn4Path
 from .exceptions import ProtocolError
@@ -22,9 +22,7 @@ from .protocol.tn4.payloads.observations import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
-
-    from .session import ReportSubscription
+    from collections.abc import AsyncIterator, Awaitable, Callable
 
 NORMAL_BLOCK_CACHE_METHOD = 0x544BF017
 _STATS = Struct("<BHH3QBHHBB")
@@ -80,10 +78,6 @@ class BlockCacheSnapshot:
 
     generation: int
     rows: tuple[CachedBlock, ...]
-
-
-class CacheNotice(Enum):
-    RESYNC = "resync"
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,7 +151,7 @@ def _change(body: bytes) -> ReadDiscoveredChange:
     )
 
 
-class BlockCache:
+class BlockCache(SlotDirectory[CachedBlock, BlockCacheStats, BlockCacheSnapshot]):
     """Inspect gateway-owned observations. Reading does not enable reporting."""
 
     def __init__(
@@ -245,58 +239,10 @@ class BlockCache:
         """Decode a NormalBlockCache tRPC Report, preserving unknown block bytes."""
         return CacheNotice.RESYNC if body == bytes([_Kind.RESYNC]) else _row(body)
 
-    async def _snapshot(self, reports: ReportSubscription) -> BlockCacheSnapshot | None:
-        start = await self.stats()
-        rows = {row.slot: row async for row in self.rows()}
-        end = await self.stats()
-        if not end.reporting:
-            await self.set_reporting(enabled=True)
-            return None
-        if end.generation < start.generation:
-            return None  # The gateway restarted during enumeration.
-        gen = start.generation
-        for packet in reports.drain():
-            delta = self.decode_delta(packet.extra)
-            if isinstance(delta, CacheNotice):
-                return None
-            if delta.generation <= start.generation:
-                continue
-            if delta.generation != gen + 1:
-                return None
-            rows[delta.slot] = delta
-            gen = delta.generation
-        if gen < end.generation or (gen == end.generation and len(rows) != end.used):
-            return None
-        return BlockCacheSnapshot(gen, tuple(rows.values()))
-
-    async def follow(
-        self,
-        reports: ReportSubscription,
-    ) -> AsyncGenerator[BlockCacheSnapshot | CachedBlock]:
-        """Consume only this method's Reports from a pre-registered subscription."""
-        await self.set_reporting(enabled=True)
-        while True:
-            snapshot = await self._snapshot(reports)
-            if snapshot is None:
-                continue
-            yield snapshot
-            gen = snapshot.generation
-            async for packet in checkpoints(reports):
-                if packet is None:
-                    stats = await self.stats()
-                    if not stats.reporting:
-                        await self.set_reporting(enabled=True)
-                        break
-                    if stats.generation != gen:
-                        break
-                    continue
-                try:
-                    delta = self.decode_delta(packet.extra)
-                except ProtocolError:
-                    break
-                if isinstance(delta, CacheNotice) or delta.generation != gen + 1:
-                    break
-                gen = delta.generation
-                yield delta
-            else:
-                return
+    @staticmethod
+    def _snapshot_result(
+        _stats: BlockCacheStats,
+        generation: int,
+        rows: tuple[CachedBlock, ...],
+    ) -> BlockCacheSnapshot:
+        return BlockCacheSnapshot(generation, rows)

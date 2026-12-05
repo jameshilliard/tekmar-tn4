@@ -72,6 +72,7 @@ from .protocol.trpc import (
     TrpcService,
 )
 from .raw import NativePortBusyError
+from .status_cache import NORMAL_STATUS_CACHE_METHOD, StatusCache
 from .traffic import TrafficCounters
 
 if TYPE_CHECKING:
@@ -102,6 +103,7 @@ if TYPE_CHECKING:
     from .protocol.tn4.payloads.writes import NativeField
     from .protocol.tn4.queries import NativeStatusQuery
     from .raw import NativeBlockBatch, TxResult
+    from .status_cache import CachedStatus, StatusSnapshot
 
 _CAPABILITY_BYTES = 4
 _LINK_RESULT_BYTES = 2  # physical port and link outcome
@@ -197,6 +199,7 @@ class BridgeFeature(IntFlag):
     NORMAL_SERVICE_FRAME = 65536
     NORMAL_BLOCK_CACHE = 1 << 17
     NORMAL_PRESENCE = 1 << 18
+    NORMAL_STATUS_CACHE = 1 << 19
 
 
 class BridgeMethod(IntEnum):
@@ -224,6 +227,7 @@ class BridgeMethod(IntEnum):
     NORMAL_SERVICE_FRAME = 0x544BF016
     NORMAL_BLOCK_CACHE = NORMAL_BLOCK_CACHE_METHOD
     NORMAL_PRESENCE = NORMAL_PRESENCE_METHOD
+    NORMAL_STATUS_CACHE = NORMAL_STATUS_CACHE_METHOD
 
 
 _PORT_OPERATIONS = frozenset(
@@ -548,6 +552,18 @@ class BridgeManagement(_Management):
         super().__init__(client)
         self.error_reporting = ErrorReporting(client)
         self.traffic = TrafficCounters(self._traffic_request)
+        self.status_cache = StatusCache(
+            partial(
+                self._directory_exchange,
+                BridgeMethod.NORMAL_STATUS_CACHE,
+                TrpcService.REQUEST,
+            ),
+            partial(
+                self._directory_exchange,
+                BridgeMethod.NORMAL_STATUS_CACHE,
+                TrpcService.UPDATE,
+            ),
+        )
         self.block_cache = BlockCache(
             partial(
                 self._directory_exchange,
@@ -597,6 +613,18 @@ class BridgeManagement(_Management):
             self._session,
             BridgeMethod.NORMAL_BLOCK_CACHE,
             self.block_cache.follow,
+        ) as stream:
+            yield stream
+
+    @asynccontextmanager
+    async def watch_status_cache(
+        self,
+    ) -> AsyncIterator[AsyncIterator[StatusSnapshot | CachedStatus]]:
+        """Subscribe to MCU operating samples, without initiating a tN4 query."""
+        async with watch_directory(
+            self._session,
+            BridgeMethod.NORMAL_STATUS_CACHE,
+            self.status_cache.follow,
         ) as stream:
             yield stream
 

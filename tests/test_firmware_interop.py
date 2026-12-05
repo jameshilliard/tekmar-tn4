@@ -23,6 +23,7 @@ from tekmar_tn4 import (
     BridgeManagement,
     BridgeMode,
     CachedBlock,
+    CachedStatus,
     ConnectionClosedError,
     DeviceIdentity,
     DeviceIdentityMismatchError,
@@ -66,6 +67,7 @@ from tekmar_tn4 import (
     StageCommand,
     StageSelection,
     StatusRequest,
+    StatusSnapshot,
     TargetSlot,
     TekmarTn4Controller,
     ThermostatMode,
@@ -242,6 +244,29 @@ _SETPOINT = Tn4Address(0x31, 7)
 
 @unittest.skipUnless(_IMAGE, "set TEKMAR_TEST_FLASH_IMAGE to run the ARM interop suite")
 class FirmwareInteropTests(unittest.IsolatedAsyncioTestCase):
+    async def test_snow_status_is_cached_before_subscribing(self) -> None:
+        query = NativeStatusQuery(StatusRequest.SNOWMELT, bytes.fromhex("11021922"))
+        peer = Tn4Address(0x14, 31)
+        script = (
+            (2, "17f00004 11021922", ("57e147c5 1901190200", "57e147c5 1901220006")),
+            (2, "17f00004 11021922", ("57e147c8 1902190200220106",)),
+        )
+        async with _gateway(script) as manager:
+            await manager.read_status(2, query, peer=peer)
+            async with manager.watch_status_cache() as updates:
+                snapshot = await anext(updates)
+                assert isinstance(snapshot, StatusSnapshot)
+                assert {r.message.payload for r in snapshot.rows} == {
+                    bytes.fromhex("1901190200"),
+                    bytes.fromhex("1901220006"),
+                }
+                await manager.read_status(2, query, peer=peer)
+                delta = await anext(updates)
+                assert isinstance(delta, CachedStatus)
+                assert delta.message.payload == bytes.fromhex("1901220106")
+                assert delta.generation == snapshot.generation + 1
+            assert (await manager.status_cache.stats()).reporting
+
     async def test_late_master_map_resyncs_already_cached_routes(self) -> None:
         path = Tn4Path(3, 0x45, 31)
         master = NativeStatusQuery(StatusRequest.MASTER)

@@ -1,0 +1,148 @@
+"""Last observed operating state in Normal-mode MCU RAM, not a capture or readback."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from struct import Struct
+from typing import TYPE_CHECKING
+
+from ._slot_directory import CacheNotice, SlotDirectory
+from .constants import TN4_PORTS
+from .devices.state import Tn4Path
+from .exceptions import ProtocolError
+from .protocol.tn4.message import Tn4Message
+from .protocol.tn4.payloads.observations import TruncatedPayload
+from .protocol.tn4.payloads.snowmelt import SNOW_REPORT, SnowmeltAddress
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Awaitable, Callable
+
+NORMAL_STATUS_CACHE_METHOD = 0x544BF019
+_STATS = Struct("<BBBQIQQB")
+_ROW = Struct("<BBQIBBBBH")
+_ROW_TAG = 1
+_RESYNC = b"\x03"
+_MAX_NODE = 31
+_MAX_PAYLOAD = 63
+_MAX_SLOT = 254
+_PAIR_BYTES = 5
+_REPORT_IDS = frozenset(
+    {0x173, SNOW_REPORT, 0x1F2, 0x1F3, 0x23F, 0x323, 0x34F, 0x3CE, 0x3CF, 0x3D7},
+)
+
+
+@dataclass(frozen=True, slots=True)
+class StatusCacheStats:
+    capacity: int
+    used: int
+    generation: int
+    uptime_seconds: int
+    missed_reports: int
+    completed_probes: int
+    reporting: bool
+
+
+@dataclass(frozen=True, slots=True)
+class CachedStatus:
+    slot: int
+    generation: int
+    observed_seconds: int
+    capture_gap: bool
+    path: Tn4Path
+    message: Tn4Message
+
+
+@dataclass(frozen=True, slots=True)
+class StatusSnapshot:
+    generation: int
+    uptime_seconds: int
+    rows: tuple[CachedStatus, ...]
+
+
+def _row(data: bytes) -> CachedStatus:
+    payload = data[_ROW.size :]
+    if not 0 < len(payload) <= _MAX_PAYLOAD:
+        msg = "invalid operating status row size"
+        raise ProtocolError(msg)
+    tag, slot, gen, at, gap, port, subnet, node, mid = _ROW.unpack_from(data)
+    if (
+        tag != _ROW_TAG
+        or slot > _MAX_SLOT
+        or gap not in (0, 1)
+        or port not in TN4_PORTS
+        or node > _MAX_NODE
+        or mid not in _REPORT_IDS
+    ):
+        msg = "invalid operating status row"
+        raise ProtocolError(msg)
+    path = Tn4Path(port, subnet, node)
+    message = Tn4Message(mid, path.address, payload)
+    if isinstance(message.observation, TruncatedPayload) or (
+        mid == SNOW_REPORT
+        and (
+            len(payload) != _PAIR_BYTES
+            or payload[1] != 1
+            or SnowmeltAddress.from_report(payload[0]) is None
+        )
+    ):
+        msg = "invalid cached operating payload"
+        raise ProtocolError(msg)
+    return CachedStatus(slot, gen, at, bool(gap), path, message)
+
+
+class StatusCache(SlotDirectory[CachedStatus, StatusCacheStats, StatusSnapshot]):
+    """Inspect a live directory without enabling trace or sending on tN4."""
+
+    def __init__(
+        self,
+        request: Callable[[bytes], Awaitable[bytes]],
+        update: Callable[[bytes], Awaitable[bytes]],
+    ) -> None:
+        self._request = request
+        self._update = update
+
+    async def stats(self) -> StatusCacheStats:
+        body = await self._request(b"")
+        if len(body) != _STATS.size:
+            msg = "invalid operating status directory size"
+            raise ProtocolError(msg)
+        tag, cap, used, gen, now, missed, probes, on = _STATS.unpack(body)
+        if tag or not cap or used > cap or on not in (0, 1):
+            msg = "invalid operating status directory"
+            raise ProtocolError(msg)
+        return StatusCacheStats(cap, used, gen, now, missed, probes, bool(on))
+
+    async def rows(self) -> AsyncIterator[CachedStatus]:
+        cursor = 0
+        while True:
+            request = bytes((_ROW_TAG, cursor))
+            body = await self._request(request)
+            if not body.startswith(request):
+                msg = "operating status reply did not echo the cursor"
+                raise ProtocolError(msg)
+            if body == request:
+                return
+            row = _row(request[:1] + body[len(request) :])
+            if row.slot < cursor:
+                msg = "operating status cursor did not advance"
+                raise ProtocolError(msg)
+            yield row
+            cursor = row.slot + 1
+
+    async def set_reporting(self, *, enabled: bool) -> None:
+        body = bytes([enabled])
+        if await self._update(body) != body:
+            msg = "operating status subscription was not acknowledged"
+            raise ProtocolError(msg)
+
+    @staticmethod
+    def decode_delta(body: bytes) -> CachedStatus | CacheNotice:
+        return CacheNotice.RESYNC if body == _RESYNC else _row(body)
+
+    @staticmethod
+    def _snapshot_result(
+        stats: StatusCacheStats,
+        generation: int,
+        rows: tuple[CachedStatus, ...],
+    ) -> StatusSnapshot:
+        return StatusSnapshot(generation, stats.uptime_seconds, rows)
