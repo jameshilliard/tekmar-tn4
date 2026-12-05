@@ -46,3 +46,27 @@ class TestStatusCache(IsolatedAsyncioTestCase):
         for record in ("7f01 01012a", "7e01 09022affff", "7e01 08012a0000", "d703 00"):
             with self.subTest(record=record), self.assertRaises(ProtocolError):
                 StatusCache.decode_delta(head + bytes.fromhex(record))
+
+    def test_line_and_discovery_reports_are_not_commands(self) -> None:
+        head = _ROW[:18]
+        for record in (
+            "ff03",
+            "ff03 000102",
+            "0002 02",
+            "1f03 013102031d",
+            "f501 01020304000000000000010000",
+            "0303 010203",
+        ):
+            with self.subTest(record=record):
+                row = StatusCache.decode_delta(head + bytes.fromhex(record))
+                assert isinstance(row, CachedStatus)
+        for record in (
+            "ff03 000102030405060708",
+            "0002",
+            "0002 01",
+            "1f03 0131",
+            "f501 01020304",
+            "2f03 010203",
+        ):
+            with self.subTest(record=record), self.assertRaises(ProtocolError):
+                StatusCache.decode_delta(head + bytes.fromhex(record))

@@ -72,6 +72,7 @@ class TraceOrigin(IntEnum):
     STAGE_COMMAND = 4
     SERVICE_FRAME = 5
     STOCK_HOST = 6
+    SWEEP = 7
     UNKNOWN = 0xFF
 
 

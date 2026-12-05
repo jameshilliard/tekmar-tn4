@@ -11,8 +11,12 @@ from .constants import TN4_PORTS
 from .devices.state import Tn4Path
 from .exceptions import ProtocolError
 from .protocol.tn4.message import Tn4Message
+from .protocol.tn4.payloads.io import IO_CHANGE
+from .protocol.tn4.payloads.line import ACCESS_STATUS, GatewayAccess
 from .protocol.tn4.payloads.observations import TruncatedPayload
 from .protocol.tn4.payloads.snowmelt import SNOW_REPORT, SnowmeltAddress
+from .protocol.tn4.payloads.water import MASTER_PRESENT
+from .protocol.tn4.queries import StatusRequest
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
@@ -26,9 +30,32 @@ _MAX_NODE = 31
 _MAX_PAYLOAD = 63
 _MAX_SLOT = 254
 _PAIR_BYTES = 5
-_REPORT_IDS = frozenset(
-    {0x173, SNOW_REPORT, 0x1F2, 0x1F3, 0x23F, 0x323, 0x34F, 0x3CE, 0x3CF, 0x3D7},
-)
+_MASTER_LOOP_SLOTS = 8
+_REPORT_IDS = frozenset(k.reply_id for k in StatusRequest) | {
+    IO_CHANGE,
+    0x173,
+    0x20F,
+    0x22F,
+    0x23F,
+    0x24F,
+    0x25F,
+    0x26F,
+    0x2F7,
+    0x303,
+    0x347,
+    0x34F,
+    0x363,
+    0x367,
+    0x36A,
+    0x36F,
+    0x377,
+    0x393,
+    0x394,
+    0x3C7,
+    0x3CE,
+    0x3CF,
+    0x3D7,
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,7 +88,7 @@ class StatusSnapshot:
 
 def _row(data: bytes) -> CachedStatus:
     payload = data[_ROW.size :]
-    if not 0 < len(payload) <= _MAX_PAYLOAD:
+    if len(data) < _ROW.size or len(payload) > _MAX_PAYLOAD:
         msg = "invalid operating status row size"
         raise ProtocolError(msg)
     tag, slot, gen, at, gap, port, subnet, node, mid = _ROW.unpack_from(data)
@@ -72,6 +99,9 @@ def _row(data: bytes) -> CachedStatus:
         or port not in TN4_PORTS
         or node > _MAX_NODE
         or mid not in _REPORT_IDS
+        or (not payload and mid != MASTER_PRESENT)
+        or (mid == MASTER_PRESENT and len(payload) > _MASTER_LOOP_SLOTS)
+        or (mid == ACCESS_STATUS and GatewayAccess(payload[0]).request)
     ):
         msg = "invalid operating status row"
         raise ProtocolError(msg)

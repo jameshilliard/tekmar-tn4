@@ -74,6 +74,12 @@ merged per key. Identical reports refresh the MCU timestamp silently; read
 the directory again for its current timestamp. A cache hit is not a fresh
 device read or a command confirmation.
 
+The gateway independently verifies all ten supported read-only status
+services on active lines and applicable endpoints, even after a recent
+broadcast. Normal TX traces label these and trusted block verification
+reads `TraceOrigin.SWEEP`. Listen-only families have no inferred read.
+Check `missed_reports` before treating the bounded directory as complete.
+
 ## Status services
 
 Use `read-status` for one service or `NativeMonitor` for a continuing observation.
