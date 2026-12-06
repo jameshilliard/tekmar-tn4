@@ -15,6 +15,7 @@ jobs:
           - "3.12"
           - "3.13"
           - "3.14"
+          - "3.15"
 
     steps:
       - name: Check out repository
@@ -26,11 +27,8 @@ jobs:
       - name: Set up Python
         run: uv python install ${{ matrix.python-version }}
 
-      - name: Install dependencies
-        run: uv sync --dev --python ${{ matrix.python-version }}
-
       - name: Test
-        run: uv run python -m unittest
+        run: uv run --locked --python ${{ matrix.python-version }} python -m unittest
 
   firmware-interop:
     name: Production firmware interop (${{ matrix.board }})
@@ -49,12 +47,12 @@ jobs:
         run: TEKMAR_BUILD_REVISION=$(git -C firmware rev-parse HEAD) make -C firmware image-${{ matrix.board }}
       - name: Compare client block edit vectors against the Rust state machine
         if: matrix.board == '482-late'
-        run: uv run --locked --python 3.14 python -m tools.check_edit_vectors
+        run: uv run --locked --python 3.15 python -m tools.check_edit_vectors
       - name: Exercise the client against the ARM image
         if: matrix.board != '485'
         env:
           TEKMAR_TEST_FLASH_IMAGE: firmware/target/images/${{ matrix.board }}.bin
-        run: uv run --locked --python 3.14 python -m unittest -v tests.test_firmware_interop
+        run: uv run --locked --python 3.15 python -m unittest -v tests.test_firmware_interop
       - name: Exercise stock 485 packets and Raw on the four-bus ARM image
         if: matrix.board == '485'
         run: uv run --script firmware/tests/uart485.py firmware/target/images/485.bin

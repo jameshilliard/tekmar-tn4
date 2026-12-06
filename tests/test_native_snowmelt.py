@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import unittest
+from unittest.mock import patch
 
 from tekmar_tn4 import (
     CaptureGap,
@@ -781,6 +782,22 @@ class SnowmeltWatchTests(unittest.IsolatedAsyncioTestCase):
     async def test_inflight_status_does_not_cross_rebinding_or_block_another_port(
         self,
     ) -> None:
+        loop = asyncio.get_running_loop()
+        monotonic = loop.time
+        offset = 0.0
+        self.enterContext(patch.object(loop, "time", lambda: monotonic() + offset))
+        loop.slow_callback_duration = float("inf")  # Clock jumps aren't slow callbacks.
+
+        async def advance(seconds: float) -> None:
+            # Resume after earlier timers, without sleeping through a protocol deadline.
+            nonlocal offset
+            elapsed: asyncio.Future[None] = loop.create_future()
+            loop.call_later(seconds, elapsed.set_result, None)
+            offset += seconds
+            await elapsed
+
+        read_timeout = 20
+        watch_duration = 120
         stat = Tn4Path(2, 0x46, 5)
         self.seed()
         self.rx(block(3, bytes.fromhex("01 01"), stat))
@@ -791,8 +808,8 @@ class SnowmeltWatchTests(unittest.IsolatedAsyncioTestCase):
                 schedules=False,
                 thermostat_targets=False,
                 thermostat_sensors=False,
-                duration=0.20,
-                timeout=0.025,
+                duration=watch_duration,
+                timeout=read_timeout,
             ),
         )
         starts = dict([await self.next_send(), await self.next_send()])
@@ -804,18 +821,17 @@ class SnowmeltWatchTests(unittest.IsolatedAsyncioTestCase):
         assert (await self.next_send())[1].payload[0] == ZONE.request_byte
         self.rx(snow(ZONE, [(0x22, 0x600)]))
         self.rx(block(0xD0, b"\x01\x04"))
-        await asyncio.sleep(0.04)
+        await advance(read_timeout + 1)
         assert self.tx.empty()  # No terminal result yet, the old slot is still owned.
         self.ack()
         _, new = await self.next_send()
         assert new.payload == bytes([SENSOR.request_byte, 2, 0x19, 0x22])
         self.ack()
         self.rx(snow(SENSOR, [(0x22, 0x610), (0x19, 3)]))
+        await advance(watch_duration)
         result = await task
-        assert (
-            len(result.latest_statuses) == 1
-            and result.latest_statuses[0].query.payload == new.payload
-        )
+        (status,) = result.latest_statuses
+        assert status.answered and status.query.payload == new.payload
         (d,) = result.state.snowmelt_devices
         assert (
             d.setup.primary == SENSOR
