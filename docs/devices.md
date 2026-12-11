@@ -284,8 +284,9 @@ that burst rather than repeatedly querying during discovery.
 Prefer `--keys` when the desired readings are known. Each distinct
 snowmelt key takes a slot in the shared MCU status cache. A wildcard
 scan can fill the directory. Use the returned reports directly and
-check `missed_reports` in `await manager.status_cache.stats()` before
-assuming the cache retained them all.
+check `missed_reports` and `evictions` in `await manager.status_cache.stats()`
+before assuming the cache retained them all. Optional scan keys give way
+to operating values under pressure and are not automatically re-read.
 
 `NativeStatusQuery.snowmelt(role, number, keys)` takes the **one-based**
 configured number, not a native node or the zero-based 17F wire destination.

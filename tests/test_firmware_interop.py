@@ -265,7 +265,31 @@ class FirmwareInteropTests(unittest.IsolatedAsyncioTestCase):
                 assert isinstance(delta, CachedStatus)
                 assert delta.message.payload == bytes.fromhex("1901220106")
                 assert delta.generation == snapshot.generation + 1
-            assert (await manager.status_cache.stats()).reporting
+            stats = await manager.status_cache.stats()
+            assert stats.reporting
+            assert (stats.used, stats.families.snowmelt, stats.payload_used) == (
+                2,
+                2,
+                0,
+            )
+
+    async def test_io_discovery_and_value_share_one_cache_slot(self) -> None:
+        script = (
+            (3, "1f600002 2305", ("1f52314d 2305 0001 773100000000 01 0000",)),
+            (3, "1f400003 230500", ("1f323146 2305 00 01 0100",)),
+        )
+        async with _gateway(script) as manager:
+            for channel in (None, 0):
+                query = NativeStatusQuery.io(0x23, 5, channel)
+                await manager.read_status(3, query, peer=_THERMOSTAT)
+            stats = await manager.status_cache.stats()
+            assert (stats.used, stats.families.io, stats.payload_used) == (1, 1, 15)
+            assert stats.evictions == stats.missed_reports == 0
+            (row,) = [item async for item in manager.status_cache.rows()]
+            assert row.message.message_id == 0x1F3
+            assert row.message.payload == bytes.fromhex("230500010100")
+            assert row.decoded["label_text"] == "w1"
+            assert row.io_report is not None and row.io_report.active
 
     async def test_late_master_map_resyncs_already_cached_routes(self) -> None:
         path = Tn4Path(3, 0x45, 31)

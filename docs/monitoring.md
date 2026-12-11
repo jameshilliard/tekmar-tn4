@@ -74,14 +74,26 @@ merged per key. Identical reports refresh the MCU timestamp silently; read
 the directory again for its current timestamp. A cache hit is not a fresh
 device read or a command confirmation.
 
+For I/O, `row.io_report` and `row.decoded` include the last compatible
+discovery label and channel count when retained. `row.message` still
+contains only the most recent report, including any wire extension.
+Type changes and capture gaps invalidate metadata for subsequent values.
+
+Compare `stats.used` with `stats.capacity` (slots) and `stats.payload_used`
+with `stats.payload_capacity` (pooled bytes). These can fill independently:
+many snowmelt keys share one endpoint without using the pool.
+`stats.families` breaks down occupied slots into snowmelt, I/O, air,
+demand, plant, line and other reports. `stats.evictions` counts reclaimed
+slots, while `stats.missed_reports` counts incoming samples that did not
+fit. Both counters are cumulative for the current boot.
+
 The gateway independently verifies the ten `read-status` services on
 applicable lines and endpoints, even after a recent broadcast. On lines
 with a confirmed 532 or 553 it can also refresh stage heat demand once
 per pass. One refresh can elicit reports from multiple thermostats. Keep
 each source, water subnet and stage separate. This is an autonomous read,
 not a new single-reply service. Normal TX traces label these reads and
-trusted block verification reads `TraceOrigin.SWEEP`. Check `missed_reports`
-for directory capacity misses. Even with no misses, a listen-only row
+trusted block verification reads `TraceOrigin.SWEEP`. Even with no misses, a listen-only row
 may be absent until its first announcement. See the firmware's
 [status request coverage](https://github.com/jameshilliard/tekmar-tn4-firmware/blob/master/docs/status-cache.md#status-request-coverage)
 for which values can be refreshed independently.

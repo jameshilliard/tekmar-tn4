@@ -5,7 +5,8 @@ from unittest import IsolatedAsyncioTestCase
 from tekmar_tn4 import CachedStatus, CacheNotice, ProtocolError, StatusCache, Tn4Path
 
 _DIRECTORY = bytes.fromhex(
-    "00 58 01 0800000000000000 46000000 0300000000000000 0100000000000000 01",
+    "00 64 01 0800000000000000 46000000 0300000000000000 0100000000000000 01"
+    " 6c02 0400 0200000001000000 00000000000100",
 )
 _ROW = bytes.fromhex("01 42 0800000000000000 41000000 01 02 44 03 d703 0080")
 
@@ -27,6 +28,14 @@ class TestStatusCache(IsolatedAsyncioTestCase):
         cache = StatusCache(request, no_update)
         stats = await cache.stats()
         assert (stats.used, stats.uptime_seconds, stats.completed_probes) == (1, 70, 1)
+        assert (stats.capacity, stats.payload_capacity, stats.payload_used) == (
+            100,
+            620,
+            4,
+        )
+        assert stats.evictions == 2**32 + 2
+        assert stats.families.line == 1
+        assert stats.families.io == 0
         rows = [r async for r in cache.rows()]
         assert rows == [cache.decode_delta(_ROW)]
         row = rows[0]
@@ -36,6 +45,42 @@ class TestStatusCache(IsolatedAsyncioTestCase):
         responses[b"\x01C"] = responses[b"\x01\0"]
         with self.assertRaisesRegex(ProtocolError, "cursor"):
             _ = [r async for r in cache.rows()]
+
+    async def test_directory_rejects_impossible_totals(self) -> None:
+        for response in (
+            _DIRECTORY[:32],
+            _DIRECTORY[:34] + b"\xff\xff" + _DIRECTORY[36:],
+            _DIRECTORY[:-1] + b"\x01",
+        ):
+
+            async def request(_body: bytes, data: bytes = response) -> bytes:
+                return data
+
+            with self.subTest(response=response), self.assertRaises(ProtocolError):
+                await StatusCache(request, request).stats()
+
+    def test_channel_metadata_is_not_an_extension_of_the_peer_report(self) -> None:
+        head = _ROW[:14] + b"\x03" + _ROW[15:18]
+        wire = bytes.fromhex("01 02 03 01 0100 aa")
+        suffix = b"\x06w1\0\0\0\0"
+        for mid in (0x1F2, 0x1F3):
+            delta = StatusCache.decode_delta(
+                head + mid.to_bytes(2, "little") + wire + suffix,
+            )
+            assert isinstance(delta, CachedStatus)
+            assert delta.capture_gap and delta.message.payload == wire
+            assert delta.message.message_id == mid
+            assert delta.io_report is not None and delta.io_report.count == 6
+            assert delta.decoded["label_text"] == "w1"
+            assert "label_text" not in delta.message.decoded
+        for bad in (
+            head + bytes.fromhex("f301") + wire[:5] + suffix,
+            head + bytes.fromhex("d703") + wire + suffix,
+            head + bytes.fromhex("f501") + wire + suffix,
+            _ROW[:14] + b"\x04" + _ROW[15:],
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ProtocolError):
+                StatusCache.decode_delta(bad)
 
     def test_validation_keeps_sentinels_and_rejects_requests(self) -> None:
         head = _ROW[:18]

@@ -446,7 +446,13 @@ from .state import (
     is_topology_message,
     require_device_support,
 )
-from .status_cache import CachedStatus, StatusCache, StatusCacheStats, StatusSnapshot
+from .status_cache import (
+    CachedStatus,
+    StatusCache,
+    StatusCacheStats,
+    StatusFamilyCounts,
+    StatusSnapshot,
+)
 from .traffic import DeviceTraffic, FrameCounts, PortTraffic, TrafficCounters
 from .transport import (
     NullTransport,
@@ -770,6 +776,7 @@ __all__ = [
     "StageSetup",
     "StatusCache",
     "StatusCacheStats",
+    "StatusFamilyCounts",
     "StatusRequest",
     "StatusSnapshot",
     "Stock485Record",

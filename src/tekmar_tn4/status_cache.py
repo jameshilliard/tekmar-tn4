@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from struct import Struct
 from typing import TYPE_CHECKING
 
@@ -11,7 +11,7 @@ from .constants import TN4_PORTS
 from .devices.state import Tn4Path
 from .exceptions import ProtocolError
 from .protocol.tn4.message import Tn4Message
-from .protocol.tn4.payloads.io import IO_CHANGE
+from .protocol.tn4.payloads.io import IO_CHANGE, IO_REPLY, IoReport
 from .protocol.tn4.payloads.line import ACCESS_STATUS, GatewayAccess
 from .protocol.tn4.payloads.observations import TruncatedPayload
 from .protocol.tn4.payloads.snowmelt import SNOW_REPORT, SnowmeltAddress
@@ -22,8 +22,11 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
 
 NORMAL_STATUS_CACHE_METHOD = 0x544BF019
-_STATS = Struct("<BBBQIQQB")
+_STATS = Struct("<BBBQIQQBHHQ7B")
 _ROW = Struct("<BBQIBBBBH")
+_IO_SUFFIX = Struct("<B6s")
+_CAPTURE_GAP = 1
+_IO_METADATA = 2
 _ROW_TAG = 1
 _RESYNC = b"\x03"
 _MAX_NODE = 31
@@ -59,6 +62,19 @@ _REPORT_IDS = frozenset(k.reply_id for k in StatusRequest) | {
 
 
 @dataclass(frozen=True, slots=True)
+class StatusFamilyCounts:
+    """Occupied slots by report family; snowmelt counts individual keys."""
+
+    snowmelt: int
+    io: int
+    air: int
+    demand: int
+    plant: int
+    line: int
+    other: int
+
+
+@dataclass(frozen=True, slots=True)
 class StatusCacheStats:
     capacity: int
     used: int
@@ -67,6 +83,10 @@ class StatusCacheStats:
     missed_reports: int
     completed_probes: int
     reporting: bool
+    payload_capacity: int
+    payload_used: int
+    evictions: int
+    families: StatusFamilyCounts
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +97,15 @@ class CachedStatus:
     capture_gap: bool
     path: Tn4Path
     message: Tn4Message
+    io_report: IoReport | None = None
+
+    @property
+    def decoded(self) -> dict[str, str | int | float]:
+        """Include retained I/O labels without changing the latest peer message."""
+        fields = self.message.decoded
+        if self.io_report is not None:
+            fields.update(self.io_report.fields())
+        return fields
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,11 +120,11 @@ def _row(data: bytes) -> CachedStatus:
     if len(data) < _ROW.size or len(payload) > _MAX_PAYLOAD:
         msg = "invalid operating status row size"
         raise ProtocolError(msg)
-    tag, slot, gen, at, gap, port, subnet, node, mid = _ROW.unpack_from(data)
+    tag, slot, gen, at, flags, port, subnet, node, mid = _ROW.unpack_from(data)
     if (
         tag != _ROW_TAG
         or slot > _MAX_SLOT
-        or gap not in (0, 1)
+        or flags & ~(_CAPTURE_GAP | _IO_METADATA)
         or port not in TN4_PORTS
         or node > _MAX_NODE
         or mid not in _REPORT_IDS
@@ -106,7 +135,16 @@ def _row(data: bytes) -> CachedStatus:
         msg = "invalid operating status row"
         raise ProtocolError(msg)
     path = Tn4Path(port, subnet, node)
-    message = Tn4Message(mid, path.address, payload)
+    has_metadata = bool(flags & _IO_METADATA)
+    wire = payload[: -_IO_SUFFIX.size] if has_metadata else payload
+    message = Tn4Message(mid, path.address, wire)
+    channel = message.report_as(IoReport)
+    if has_metadata:
+        if mid not in (IO_CHANGE, IO_REPLY) or channel is None:
+            msg = "invalid cached I/O metadata"
+            raise ProtocolError(msg)
+        count, label = _IO_SUFFIX.unpack(payload[-_IO_SUFFIX.size :])
+        channel = replace(channel, count=count, label=label)
     if isinstance(message.observation, TruncatedPayload) or (
         mid == SNOW_REPORT
         and (
@@ -117,7 +155,15 @@ def _row(data: bytes) -> CachedStatus:
     ):
         msg = "invalid cached operating payload"
         raise ProtocolError(msg)
-    return CachedStatus(slot, gen, at, bool(gap), path, message)
+    return CachedStatus(
+        slot,
+        gen,
+        at,
+        bool(flags & _CAPTURE_GAP),
+        path,
+        message,
+        channel,
+    )
 
 
 class StatusCache(SlotDirectory[CachedStatus, StatusCacheStats, StatusSnapshot]):
@@ -136,11 +182,33 @@ class StatusCache(SlotDirectory[CachedStatus, StatusCacheStats, StatusSnapshot])
         if len(body) != _STATS.size:
             msg = "invalid operating status directory size"
             raise ProtocolError(msg)
-        tag, cap, used, gen, now, missed, probes, on = _STATS.unpack(body)
-        if tag or not cap or used > cap or on not in (0, 1):
+        tag, cap, used, gen, now, missed, probes, on, pool, size, evictions, *counts = (
+            _STATS.unpack(body)
+        )
+        if (
+            tag
+            or not cap
+            or used > cap
+            or on not in (0, 1)
+            or not pool
+            or size > pool
+            or sum(counts) != used
+        ):
             msg = "invalid operating status directory"
             raise ProtocolError(msg)
-        return StatusCacheStats(cap, used, gen, now, missed, probes, bool(on))
+        return StatusCacheStats(
+            cap,
+            used,
+            gen,
+            now,
+            missed,
+            probes,
+            bool(on),
+            pool,
+            size,
+            evictions,
+            StatusFamilyCounts(*counts),
+        )
 
     async def rows(self) -> AsyncIterator[CachedStatus]:
         cursor = 0
