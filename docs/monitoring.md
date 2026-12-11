@@ -183,6 +183,14 @@ endpoint, the scan tries its wire address once. A node-zero I/O reporter
 needs no block request. Other models and locked 553 nodes still require
 an observed or explicit I/O endpoint.
 
+On a 532 J1234, explicit discovery returned the same six labels as a
+553. An advertised label does not prove a terminal is wired. Identify
+the channel by its reported type and ID. For instance, a `w1` relay
+can provide an independent check of the first heat output in block
+`0x1b`, not of heat demand. On a 553 with `s2` assigned to outdoor
+temperature, block `0x18` can provide the local sensor reading even
+when `read-status outdoor` gets no line report.
+
 Start a live watch of a known endpoint without waiting for an I/O change:
 
 ```bash

@@ -275,11 +275,17 @@ An idle window settles a Normal-mode scan, not a proof that all possible
 keys were reported.
 
 On a 654, a directed read or scan can time out despite a link ACK.
-Subscribe with `manager.watch_status_cache()` before the read to catch
-later changes. A zone burst can start more than 30 seconds after the
-last [network initialization](https://github.com/jameshilliard/tekmar-tn4-firmware/blob/master/docs/tn4-frames.md#discovery-and-delayed-status)
-even without a status request. Keep late samples as observations, not
-as proof that a timed-out read succeeded. Missing keys remain unknown.
+In Normal mode, subscribe with `manager.watch_status_cache()` before the
+read to catch later changes. For a directed read, `complete` means the
+requested keys arrived. A [delayed startup burst](https://github.com/jameshilliard/tekmar-tn4-firmware/blob/master/docs/tn4-frames.md#when-to-request-654-status)
+can also supply those keys. For independent verification, read after
+that burst rather than repeatedly querying during discovery.
+
+Prefer `--keys` when the desired readings are known. Each distinct
+snowmelt key takes a slot in the shared MCU status cache. A wildcard
+scan can fill the directory. Use the returned reports directly and
+check `missed_reports` in `await manager.status_cache.stats()` before
+assuming the cache retained them all.
 
 `NativeStatusQuery.snowmelt(role, number, keys)` takes the **one-based**
 configured number, not a native node or the zero-based 17F wire destination.
