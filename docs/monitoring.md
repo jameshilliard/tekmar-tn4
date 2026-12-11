@@ -80,16 +80,19 @@ with a confirmed 532 or 553 it can also refresh stage heat demand once
 per pass. One refresh can elicit reports from multiple thermostats. Keep
 each source, water subnet and stage separate. This is an autonomous read,
 not a new single-reply service. Normal TX traces label these reads and
-trusted block verification reads `TraceOrigin.SWEEP`. Listen-only families
-have no inferred read.
-Check `missed_reports` before treating the bounded directory as complete.
+trusted block verification reads `TraceOrigin.SWEEP`. Check `missed_reports`
+for directory capacity misses. Even with no misses, a listen-only row
+may be absent until its first announcement. See the firmware's
+[status request coverage](https://github.com/jameshilliard/tekmar-tn4-firmware/blob/master/docs/status-cache.md#status-request-coverage)
+for which values can be refreshed independently.
 
 ## Status services
 
 Use `read-status` for one service or `NativeMonitor` for a continuing observation.
 
-Status services include `outdoor`, `wwsd`, `zone-sync`, `io-discovery`,
-`io-channel`, `humidity` and `gateway-access` (read-only access status).
+Status services are `outdoor`, `wwsd`, `zone-sync`, `clock`, `master`,
+`io-discovery`, `io-channel`, `humidity`, `snowmelt` and `gateway-access`
+(read-only access status).
 All ten `read-status` services default to the gateway's existing Normal
 session. They do not enable trace or change reporting. In Python use
 `BridgeManagement(client).read_status(port, query, peer=peer)` or
@@ -132,14 +135,37 @@ and a link ACK without a report never constitute a complete answer.
 Partial data are available even when the CLI exits with status 1. These
 commands do not change device settings or enable a snowmelt group.
 
-After a master query, use the responding frame's source for addressed
-register reads, not the boiler subnet in its payload. In Raw mode, frames
-received before the request's completed TxResult remain available to
-passive listeners but cannot satisfy an active read or confirm a write.
+In Raw mode, frames received before the request's completed TxResult
+remain available to passive listeners but cannot satisfy an active read
+or confirm a write.
 
-**Read native I/O channels.** I/O discovery, explicit channel replies and
-unsolicited changes are separate from block reads. For example, with
-reporter `0x12:3` on port 2 and I/O payload address `0x43:0xa5`:
+### When there is no full status query
+
+**Plant readings.** `read-status master` discovers a master, not its
+current supply temperature, target or pump output. Use the responding
+frame's source for addressed reads, not a loop subnet in its payload.
+Follow the status cache for actual master and plant reports.
+
+**Thermostat measurements.** A 532 or 553 can report its room average
+and equipment outputs in addressed blocks. For example, for a thermostat
+on port 2 at subnet `0x12`, node 3:
+
+```bash
+tekmar-tn4 read-block 2 0x12 3 0x15 --tcp 192.0.2.10:3001 --json
+tekmar-tn4 read-block 2 0x12 3 0x1b --tcp 192.0.2.10:3001 --json
+```
+
+Use only supported fields. Block `0x15` reports the room average, which
+can differ from the onboard sensor. The first heat output in `0x1b` can
+be off while demand is on. Keep the two readings separate from the last
+[air-group member report](https://github.com/jameshilliard/tekmar-tn4-firmware/blob/master/docs/tn4-blocks.md#comparing-blocks-with-air-group-status);
+neither refreshes its demand, schedule or active target.
+
+### I/O channels
+
+I/O discovery, explicit channel replies and unsolicited changes are
+separate from block reads. For example, with reporter `0x12:3` on port 2
+and I/O payload address `0x43:0xa5`:
 
 ```bash
 tekmar-tn4 read-status io-discovery 2 0x43 0xa5 --peer 0x12 3 --tcp 192.0.2.10:3001 --json
@@ -218,7 +244,9 @@ reply can complete channel coverage, but does not supply a discovery label
 or per-channel count. Unknown labels stay unknown; a live watch can retain
 a previously reported label for the same channel type.
 
-**Watch several devices on one connection.** With no `--device`, `watch-native`
+### Watch several devices on one connection
+
+With no `--device`, `watch-native`
 automatically identifies peers that report on its captured ports. Repeat
 `--port` to limit the watch to specific physical lines. It reads identity
 at the observed address and does not merge copies on different ports even

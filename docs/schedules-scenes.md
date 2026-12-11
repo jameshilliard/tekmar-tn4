@@ -151,7 +151,9 @@ A link ACK does not mean every controller applied the announcement.
 `LineBroadcast.network_init((2,))` builds the stock 482's empty class-1
 `3DF` probe. Raw mode sends it only on request. There is no defined
 application reply: a link ACK does not identify a master or a thermostat.
-Use `read-status master` to request MasterPresent instead.
+Use `read-status master` to request MasterPresent instead. Do not repeat
+`3DF` as a status poll: it may delay a 654's
+[zone announcements](https://github.com/jameshilliard/tekmar-tn4-firmware/blob/master/docs/tn4-frames.md#discovery-and-delayed-status).
 
 To look up a 161/162's remote-enable assignment, use
 `set-device-group PORT SUBNET NODE on --tcp HOST:PORT`. The default only

@@ -273,7 +273,14 @@ The controller may return many frames with unknown keys, and the batch's
 `complete` remains false because no native total or terminal exists.
 An idle window settles a Normal-mode scan, not a proof that all possible
 keys were reported.
-The public
+
+On a 654, a directed read or scan can time out despite a link ACK.
+Subscribe with `manager.watch_status_cache()` before the read to catch
+later changes. A zone burst can start more than 30 seconds after the
+last [network initialization](https://github.com/jameshilliard/tekmar-tn4-firmware/blob/master/docs/tn4-frames.md#discovery-and-delayed-status)
+even without a status request. Keep late samples as observations, not
+as proof that a timed-out read succeeded. Missing keys remain unknown.
+
 `NativeStatusQuery.snowmelt(role, number, keys)` takes the **one-based**
 configured number, not a native node or the zero-based 17F wire destination.
 Both `read-device` and active `dump` use the configuration they already
