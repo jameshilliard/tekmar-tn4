@@ -74,10 +74,14 @@ merged per key. Identical reports refresh the MCU timestamp silently; read
 the directory again for its current timestamp. A cache hit is not a fresh
 device read or a command confirmation.
 
-The gateway independently verifies all ten supported read-only status
-services on active lines and applicable endpoints, even after a recent
-broadcast. Normal TX traces label these and trusted block verification
-reads `TraceOrigin.SWEEP`. Listen-only families have no inferred read.
+The gateway independently verifies the ten `read-status` services on
+applicable lines and endpoints, even after a recent broadcast. On lines
+with a confirmed 532 or 553 it can also refresh stage heat demand once
+per pass. One refresh can elicit reports from multiple thermostats. Keep
+each source, water subnet and stage separate. This is an autonomous read,
+not a new single-reply service. Normal TX traces label these reads and
+trusted block verification reads `TraceOrigin.SWEEP`. Listen-only families
+have no inferred read.
 Check `missed_reports` before treating the bounded directory as complete.
 
 ## Status services
