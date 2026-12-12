@@ -359,7 +359,7 @@ class TransmitTimingMiss:
 
 @dataclass(frozen=True, slots=True)
 class PortTransmitTiming:
-    """Maximum active TX polling gap and most recent miss on a physical port."""
+    """Active TX service interval (nominal 1250 us) and last deadline miss."""
 
     port: int
     max_poll_gap_us: int
@@ -680,7 +680,7 @@ class BridgeManagement(_Management):
         return LinkServiceTiming(*values)
 
     async def port_transmit_timing(self, port: int) -> PortTransmitTiming:
-        """Read the active TX poll gap and last miss for one physical port."""
+        """Read the maximum half-bit service interval and last miss on one port."""
         if port not in TN4_PORTS:
             msg = f"invalid tN4 port: {port}"
             raise ValueError(msg)
