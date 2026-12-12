@@ -5,7 +5,7 @@ from unittest import IsolatedAsyncioTestCase
 from tekmar_tn4 import CachedStatus, CacheNotice, ProtocolError, StatusCache, Tn4Path
 
 _DIRECTORY = bytes.fromhex(
-    "00 64 01 08000000 46000000 03000000 01000000 01 6c02 0400 02000080 00000000000100",
+    "00 ff 01 08000000 46000000 03000000 01000000 01 0030 0c00 02000080 00000000000100",
 )
 _ROW = bytes.fromhex("01 42 08000000 41000000 01 02 44 03 d703 0080")
 
@@ -28,9 +28,9 @@ class TestStatusCache(IsolatedAsyncioTestCase):
         stats = await cache.stats()
         assert (stats.used, stats.uptime_seconds, stats.completed_probes) == (1, 70, 1)
         assert (stats.capacity, stats.payload_capacity, stats.payload_used) == (
-            100,
-            620,
-            4,
+            255,
+            12288,
+            12,
         )
         assert stats.evictions == 2**31 + 2
         assert stats.families.line == 1
@@ -45,9 +45,20 @@ class TestStatusCache(IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ProtocolError, "cursor"):
             _ = [r async for r in cache.rows()]
 
+    async def test_empty_directory_can_have_no_free_arena_bytes(self) -> None:
+        async def request(_body: bytes) -> bytes:
+            return bytes.fromhex(
+                "00 ff 00 08000000 46000000 03000000 01000000 01 "
+                "0000 0000 02000080 00000000000000",
+            )
+
+        stats = await StatusCache(request, request).stats()
+        assert (stats.used, stats.payload_capacity, stats.payload_used) == (0, 0, 0)
+
     async def test_directory_rejects_impossible_totals(self) -> None:
         for response in (
             _DIRECTORY[:20],
+            _DIRECTORY[:20] + bytes(4) + _DIRECTORY[24:],
             _DIRECTORY[:22] + b"\xff\xff" + _DIRECTORY[24:],
             _DIRECTORY[:-1] + b"\x01",
         ):

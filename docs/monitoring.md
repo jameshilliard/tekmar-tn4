@@ -16,7 +16,8 @@ On a later `PresenceSnapshot`, discard cached controls and samples for each
 path in `retired_paths`. With a `Tn4State`, call `state.forget(path)` for
 each such physical address. Confirmed aliases that still exist do not count
 as removals. The gateway verifies quiet devices with two read-only identity
-requests before retiring them for inactivity or space pressure. Retirement
+requests before retiring them for inactivity. When the presence directory
+itself fills, the oldest peer can be displaced immediately. Retirement
 releases all the peer's blocks and route counters, not its port totals.
 A fresh connection starts with an empty retired set; replace previous state
 from the new snapshots.
@@ -89,8 +90,13 @@ contains only the most recent report, including any wire extension.
 Type changes and capture gaps invalidate metadata for subsequent values.
 
 Compare `stats.used` with `stats.capacity` (slots) and `stats.payload_used`
-with `stats.payload_capacity` (pooled bytes). These can fill independently:
-many snowmelt keys share one endpoint without using the pool.
+with `stats.payload_capacity` (bytes, including sample headers). Slots and
+bytes can fill independently. Inventory records, physical counters, block
+payloads and status samples use one arena. Each byte capacity includes
+the same free space: subtract that directory's usage to estimate headroom
+rather than adding the two capacities. A zero-byte ceiling is valid.
+On exhaustion the gateway evicts retained records to admit new ones;
+subscribe to resync notices and replace stale snapshots.
 `stats.families` breaks down occupied slots into snowmelt, I/O, air,
 demand, plant, line and other reports. `stats.evictions` counts reclaimed
 slots, while `stats.missed_reports` counts incoming samples that did not

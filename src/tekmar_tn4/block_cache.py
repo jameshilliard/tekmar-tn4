@@ -174,7 +174,6 @@ class BlockCache(SlotDirectory[CachedBlock, BlockCacheStats, BlockCacheSnapshot]
             not capacity
             or used > capacity
             or not history
-            or not pool
             or size > pool
             or on not in (0, 1)
         ):

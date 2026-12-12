@@ -190,7 +190,7 @@ class StatusCache(SlotDirectory[CachedStatus, StatusCacheStats, StatusSnapshot])
             or not cap
             or used > cap
             or on not in (0, 1)
-            or not pool
+            or (used > 0 and not size)
             or size > pool
             or sum(counts) != used
         ):

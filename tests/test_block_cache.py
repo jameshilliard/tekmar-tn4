@@ -53,6 +53,16 @@ class TestBlockCache(IsolatedAsyncioTestCase):
         self.updates.append(body)
         return body
 
+    async def test_mask_only_rows_can_coexist_with_a_full_arena(self) -> None:
+        self.responses[b""] = bytes.fromhex(
+            "00 0002 0100 08000000 03000000 01000000 08 0000 0000 01 01",
+        )
+        stats = await self.cache.stats()
+        assert (stats.used, stats.payload_capacity, stats.payload_used) == (1, 0, 0)
+        self.responses[b""] = DIRECTORY[:18] + bytes(2) + DIRECTORY[20:]
+        with self.assertRaises(ProtocolError):
+            await self.cache.stats()
+
     async def test_snapshot_and_changes_are_passive(self) -> None:
         stats = await self.cache.stats()
         assert (stats.capacity, stats.used, stats.missed_reports) == (512, 1, 3)

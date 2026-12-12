@@ -270,7 +270,11 @@ class FirmwareInteropTests(unittest.IsolatedAsyncioTestCase):
             assert (stats.used, stats.families.snowmelt, stats.payload_used) == (
                 2,
                 2,
-                0,
+                16,  # two inline snow words in eight-byte records
+            )
+            blocks = await manager.block_cache.stats()
+            assert stats.payload_capacity - stats.payload_used == (
+                blocks.payload_capacity - blocks.payload_used
             )
 
     async def test_io_discovery_and_value_share_one_cache_slot(self) -> None:
@@ -283,7 +287,7 @@ class FirmwareInteropTests(unittest.IsolatedAsyncioTestCase):
                 query = NativeStatusQuery.io(0x23, 5, channel)
                 await manager.read_status(3, query, peer=_THERMOSTAT)
             stats = await manager.status_cache.stats()
-            assert (stats.used, stats.families.io, stats.payload_used) == (1, 1, 15)
+            assert (stats.used, stats.families.io, stats.payload_used) == (1, 1, 23)
             assert stats.evictions == stats.missed_reports == 0
             (row,) = [item async for item in manager.status_cache.rows()]
             assert row.message.message_id == 0x1F3
