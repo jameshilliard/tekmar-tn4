@@ -44,7 +44,7 @@ _APP = block(0xD0, bytes.fromhex("03 0300"))
 _TIME = block(0x75, bytes.fromhex("03 0101"))
 _STORM = block(0x78, bytes.fromhex("03 9204"))
 _SCENE = block(0x0E, bytes.fromhex("80 deadbeefcafeff00"))
-_CAP = ("0101f04b54", "0401f04b54070005bf04")
+_CAP = ("0101f04b54", "0401f04b54080005bf04")
 
 
 def _read(report: Tn4Frame) -> tuple[tuple[str, str], tuple[str, str]]:

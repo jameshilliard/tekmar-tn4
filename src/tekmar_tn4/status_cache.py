@@ -22,8 +22,8 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
 
 NORMAL_STATUS_CACHE_METHOD = 0x544BF019
-_STATS = Struct("<BBBQIQQBHHQ7B")
-_ROW = Struct("<BBQIBBBBH")
+_STATS = Struct("<BBBIIIIBHHI7B")
+_ROW = Struct("<BBIIBBBBH")
 _IO_SUFFIX = Struct("<B6s")
 _CAPTURE_GAP = 1
 _IO_METADATA = 2

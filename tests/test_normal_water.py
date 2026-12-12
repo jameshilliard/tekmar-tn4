@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from tekmar_tn4 import WaterRead
 
 _CAP = "0101f04b54"
-_FEATURES = "0401f04b54070005bf3e"
+_FEATURES = "0401f04b54080005bf3e"
 _MASTER = "03000000f703"
 _ID = "03354000000000000000"
 _PUMP_SETUP = "03354000000041000000"
@@ -155,7 +155,7 @@ class NormalWaterTests(unittest.IsolatedAsyncioTestCase):
                     if case != "unseen":
                         wire.queue_packet(peer(claim))
                     if case == "gap":
-                        wire.queue_packet(trace("05 08 0100000000000000"))
+                        wire.queue_packet(trace("05 08 01000000"))
                     elif case == "move":
                         wire.queue_packet(
                             peer(frame(0x3E7, b"\x35\x07", Tn4Path(3, 0x35, 8))),
@@ -189,7 +189,7 @@ class NormalWaterTests(unittest.IsolatedAsyncioTestCase):
                     await peers.wait_consumed()
                     if mask:
                         peers.record(
-                            trace(f"05 {mask:02x} 0300000000000000"),
+                            trace(f"05 {mask:02x} 03000000"),
                             outbound=False,
                         )
                     else:

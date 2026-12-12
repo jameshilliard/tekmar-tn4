@@ -15,7 +15,7 @@ from tekmar_tn4 import (
 from .test_management import Script
 
 _CAP = "0101f04b54"
-_SUPPORT = "0401f04b54070005bffe01"
+_SUPPORT = "0401f04b54080005bffe01"
 _SOURCE = Tn4Address(0x43, 7)
 _CALIBRATION = "687431c103"
 _CYCLE = "b3f431c20320"
@@ -126,7 +126,7 @@ class NormalServiceTests(unittest.IsolatedAsyncioTestCase):
                     await manager.send_service_frame(port, msg)
 
     async def test_checks_normal_capability_before_sending(self) -> None:
-        for caps in ("0401f04b54070005bffe", "0401f04b54070105bffe01"):
+        for caps in ("0401f04b54080005bffe", "0401f04b54080105bffe01"):
             with self.subTest(caps=caps):
                 script = Script((_CAP, caps))
                 async with TekmarTn4Client(script) as client:

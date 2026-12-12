@@ -16,7 +16,7 @@ from .protocol.tn4.message import RxFlag, Tn4Frame, native_body_size
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-_GAP = Struct("<BBQ")
+_GAP = Struct("<BBI")
 _PREFIX = Struct("<BBI")
 _INVALID_DETAIL = Struct("<BH")
 

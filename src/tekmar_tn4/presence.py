@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import IntEnum
 from struct import Struct
 from typing import TYPE_CHECKING
 
-from ._directory_watch import checkpoints
+from ._directory_watch import checkpoints, next_generation
 from .constants import TN4_PORTS
 from .devices.state import Tn4Path
 from .exceptions import ProtocolError
@@ -18,9 +18,9 @@ if TYPE_CHECKING:
     from .session import ReportSubscription
 
 NORMAL_PRESENCE_METHOD = 0x544BF018
-_STATS = Struct("<BBBQIQQQB")
+_STATS = Struct("<3B5IB")
 _ROW = Struct("<BBBBI")
-_EVENT = Struct("<BQI")
+_EVENT = Struct("<BII")
 _SECONDS_MASK = 0xFFFFFFFF
 _MAX_NODE = 0x1F
 _PORT_MASK = sum(1 << port for port in TN4_PORTS)
@@ -50,6 +50,13 @@ class DevicePresence:
     ports: frozenset[int]
     last_heard_seconds: int
 
+    @property
+    def routes(self) -> frozenset[Tn4Path]:
+        """Physical addresses of this peer, including confirmed alternate paths."""
+        return frozenset(
+            Tn4Path(p, self.path.subnet, self.path.node) for p in self.ports
+        )
+
     def age_at(self, uptime_seconds: int) -> int:
         """Seconds since actual peer RX, relative to this gateway boot."""
         return (uptime_seconds - self.last_heard_seconds) & _SECONDS_MASK
@@ -57,8 +64,11 @@ class DevicePresence:
 
 @dataclass(frozen=True, slots=True)
 class PresenceSnapshot:
+    """Current membership and routes lost since the last delivered view."""
+
     stats: PresenceStats
     devices: tuple[DevicePresence, ...]
+    retired_paths: frozenset[Tn4Path] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,15 +167,23 @@ class DeviceDirectory:
     async def follow(
         self,
         reports: ReportSubscription,
+        *,
+        known: set[Tn4Path] | None = None,
     ) -> AsyncGenerator[PresenceSnapshot | PresenceEvent]:
-        """Follow discoveries and returns; repeated traffic is not a delta."""
+        """Report removals on a consistent resync, even after a lost notification."""
         await self._enable()
+        if known is None:
+            known = set()
         while True:
             snapshot = await self.snapshot()
             if not snapshot.stats.reporting:
                 await self._enable()
                 continue
-            yield snapshot
+            current = {path for peer in snapshot.devices for path in peer.routes}
+            retired = frozenset(known - current)
+            known.clear()
+            known.update(current)
+            yield replace(snapshot, retired_paths=retired)
             gen = snapshot.stats.generation
             async for packet in checkpoints(reports):
                 if packet is None:
@@ -182,10 +200,11 @@ class DeviceDirectory:
                     break
                 if event is None:
                     break
-                if event.generation <= gen:
+                if event.generation == gen:
                     continue
-                if event.generation != gen + 1:
+                if event.generation != next_generation(gen):
                     break
+                known.update(event.device.routes)
                 yield event
                 gen = event.generation
             else:

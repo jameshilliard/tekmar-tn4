@@ -12,6 +12,15 @@ the whole directory. Last-heard times are seconds since **this** gateway boot.
 Ordinary RX advances them without sending a UART event; request a snapshot
 when an exact last-heard time is needed. Silence is not evidence of removal.
 
+On a later `PresenceSnapshot`, discard cached controls and samples for each
+path in `retired_paths`. With a `Tn4State`, call `state.forget(path)` for
+each such physical address. Confirmed aliases that still exist do not count
+as removals. The gateway verifies quiet devices with two read-only identity
+requests before retiring them for inactivity or space pressure. Retirement
+releases all the peer's blocks and route counters, not its port totals.
+A fresh connection starts with an empty retired set; replace previous state
+from the new snapshots.
+
 ## Read the MCU's retained blocks
 
 On custom firmware in Normal mode, `tekmar-tn4 block-cache --tcp HOST:PORT`

@@ -258,7 +258,10 @@ stock TPCK framing and uses type `0xD0` for its gateway-to-host traces.
 `BridgeManagement(client).traffic` in Normal mode or `stream.traffic` in
 Raw mode. Await `traffic.port(port)` or `traffic.device(Tn4Path(...))`,
 or enumerate `async for device in traffic.devices()`. These read the gateway's
-saturating 64-bit counters since boot, including time without a host. RX
+saturating 32-bit counters, including time without a host. Port totals run
+from boot; physical route totals run while the route is retained. A value
+of 4,294,967,295 is a lower bound. Enumeration retries if membership
+changes. RX
 excludes local echoes; invalid RX and unaddressed TX remain port totals.
 TX ACK measures a link outcome, not application acceptance.
 
@@ -273,7 +276,7 @@ tekmar-tn4 errors --source 1 --read crc --tcp 192.0.2.10:3001
 
 Each report identifies the port or gateway, reason, last-seen gateway uptime
 in milliseconds and lifetime count. Repeats can share one notification.
-Counts saturate at 64 bits and reset at boot. This is not a frame capture or
+Counts saturate at 32 bits and reset at boot. This is not a frame capture or
 a device's network alarm word. Use `errors --status` to see enabled sources
 or `errors --stop` after a host disconnect. A clean watch exit restores the
 previous selection. [Wire format and reason codes](https://github.com/jameshilliard/tekmar-tn4-firmware/blob/master/docs/tpck-bridge.md#error-reporting).
@@ -289,7 +292,7 @@ async with errors.watch([ErrorSource.PORT_1, ErrorSource.GATEWAY]) as reports:
         print(counter.source.name, counter.reason.name, counter.count)
 ```
 
-Custom bridge wire version 7 uses saturating 64-bit counters for capture
+Custom bridge wire version 8 uses saturating 32-bit counters for capture
 and trace drops, edge counts and panel events. They reset at gateway boot,
 not on a mode change. Application sessions reject older custom wire
 versions; only stock commands retain backward compatibility. Per-frame

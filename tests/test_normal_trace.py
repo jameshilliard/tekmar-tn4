@@ -91,7 +91,7 @@ class NormalTraceTests(unittest.IsolatedAsyncioTestCase):
             9,
             bytes.fromhex("8080"),
         )
-        assert decode("05 15 ffffffffffffffff") == GatewayTraceGap((1 << 64) - 1, 0x15)
+        assert decode("05 15 ffffffff") == GatewayTraceGap((1 << 32) - 1, 0x15)
         for data in (
             "00",
             "00 05 00000000 76f00600 00",
@@ -101,12 +101,12 @@ class NormalTraceTests(unittest.IsolatedAsyncioTestCase):
             "ff 00 00000000",
             "04 03 02000000 02 0900 80",
             "04 03 02000000 02 0900 8081",
-            "05 00 0100000000000000",
-            "05 20 0100000000000000",
-            "05 11 0100000000000000",
-            "05 01 0000000000000000",
-            "05 01 01000000",
-            "05 01 010000000000000000",
+            "05 00 01000000",
+            "05 20 01000000",
+            "05 11 01000000",
+            "05 01 00000000",
+            "05 01 010000",
+            "05 01 0100000000",
             "01 02 00000000 12300004 00 00",
         ):
             assert decode(data) is None
@@ -126,8 +126,8 @@ class NormalTraceTests(unittest.IsolatedAsyncioTestCase):
     async def test_refuses_stock_old_and_raw_without_changing_modes(self) -> None:
         for caps, reason in (
             ("0400000000", "Normal trace requires"),
-            ("0401f04b5407000503", "Normal trace requires"),
-            ("0401f04b5407010507", "Normal trace requires"),
+            ("0401f04b5408000503", "Normal trace requires"),
+            ("0401f04b5408010507", "Normal trace requires"),
             ("0401f04b5403000507", "unsupported custom bridge wire version"),
             ("0401f04b5405000507", "unsupported custom bridge wire version"),
             ("0401f04b5401000507", "unsupported custom bridge wire version"),
@@ -140,9 +140,9 @@ class NormalTraceTests(unittest.IsolatedAsyncioTestCase):
             assert not script.rows
 
     async def test_owned_scope_restores_previous_mask_on_cancellation(self) -> None:
-        state = "040bf04b5402" + "00" * 40
+        state = "040bf04b5402" + "00" * 20
         script = Script(
-            ("0101f04b54", "0401f04b5407000507"),
+            ("0101f04b54", "0401f04b5408000507"),
             ("010bf04b54", state),
             ("000bf04b5411", "030bf04b5411"),
             ("000bf04b5402", "030bf04b5402"),
@@ -171,8 +171,8 @@ class NormalTraceTests(unittest.IsolatedAsyncioTestCase):
     async def test_four_port_default_and_absent_port_do_not_touch_other_lines(
         self,
     ) -> None:
-        caps = ("0101f04b54", "0401f04b5407000407")
-        empty = "040bf04b5400" + "00" * 40
+        caps = ("0101f04b54", "0401f04b5408000407")
+        empty = "040bf04b5400" + "00" * 20
         script = Script(
             caps,
             caps,
@@ -193,9 +193,9 @@ class NormalTraceTests(unittest.IsolatedAsyncioTestCase):
     async def test_inspect_and_stop_orphaned_trace_without_switching_modes(
         self,
     ) -> None:
-        high = 1 << 42
-        counters = struct.pack("<5Q", 4, 0, high, 0, 8).hex()
-        caps = ("0101f04b54", "0401f04b5407000507")
+        high = 1 << 31
+        counters = struct.pack("<5I", 4, 0, high, 0, 8).hex()
+        caps = ("0101f04b54", "0401f04b5408000507")
         script = Script(
             caps,
             ("010bf04b54", "040bf04b5411" + counters),
@@ -213,19 +213,19 @@ class NormalTraceTests(unittest.IsolatedAsyncioTestCase):
         assert not script.rows
 
     async def test_wide_trace_delta_is_not_truncated_or_wrapped_on_reset(self) -> None:
-        high = 1 << 48
+        high = 1 << 30
         for last in (9, high * 2):
             script = Script(
-                ("0101f04b54", "0401f04b5407000507"),
+                ("0101f04b54", "0401f04b5408000507"),
                 (
                     "010bf04b54",
-                    "040bf04b5400" + struct.pack("<5Q", high, 0, 0, 0, 0).hex(),
+                    "040bf04b5400" + struct.pack("<5I", high, 0, 0, 0, 0).hex(),
                 ),
                 ("000bf04b5401", "030bf04b5401"),
                 ("000bf04b5400", "030bf04b5400"),
                 (
                     "010bf04b54",
-                    "040bf04b5400" + struct.pack("<5Q", last, 0, 0, 0, 0).hex(),
+                    "040bf04b5400" + struct.pack("<5I", last, 0, 0, 0, 0).hex(),
                 ),
             )
             async with TekmarTn4Client(script) as client:
@@ -240,10 +240,10 @@ class NormalTraceTests(unittest.IsolatedAsyncioTestCase):
                     assert trace.gateway_drops == (high, 0, 0, 0, 0)
             assert not script.rows
 
-    async def test_wide_firmware_rejects_truncated_trace_counters(self) -> None:
+    async def test_firmware_rejects_wrong_width_trace_counters(self) -> None:
         script = Script(
-            ("0101f04b54", "0401f04b5407000507"),
-            ("010bf04b54", "040bf04b54" + "00" * 21),
+            ("0101f04b54", "0401f04b5408000507"),
+            ("010bf04b54", "040bf04b54" + "00" * 41),
         )
         async with TekmarTn4Client(script) as client:
             with self.assertRaisesRegex(ProtocolError, "diagnostic length"):
@@ -251,8 +251,8 @@ class NormalTraceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_reconnect_does_not_restore_a_mask_to_the_new_gateway(self) -> None:
         script = Script(
-            ("0101f04b54", "0401f04b5407000507"),
-            ("010bf04b54", "040bf04b54" + "00" * 41),
+            ("0101f04b54", "0401f04b5408000507"),
+            ("010bf04b54", "040bf04b54" + "00" * 21),
             ("000bf04b5401", "030bf04b5401"),
         )
         async with TekmarTn4Client(script) as client:
@@ -280,10 +280,10 @@ class NormalTraceTests(unittest.IsolatedAsyncioTestCase):
                     return
                 caps = management(1, 1)
                 assert first + await reader.readexactly(len(caps) - 1) == caps
-                caps_reply = management(1, 4, bytes.fromhex("07000507"))
+                caps_reply = management(1, 4, bytes.fromhex("08000507"))
                 writer.write(caps_reply)
-                before = bytes(1) + struct.pack("<5Q", 0, 0, 0xFFFFFFFF, 0, 0)
-                after = bytes(1) + struct.pack("<5Q", 0, 0, 0x100000001, 0, 0)
+                before = bytes(1) + struct.pack("<5I", 0, 0, 0x7FFFFFFF, 0, 0)
+                after = bytes(1) + struct.pack("<5I", 0, 0, 0x80000001, 0, 0)
                 rx = serialize(
                     Packet(
                         0xD0,

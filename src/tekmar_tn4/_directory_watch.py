@@ -20,6 +20,11 @@ _RETRY_SECONDS = 1
 _INTERRUPTED_WATCH = (ReportOverflowError, TimeoutError)
 
 
+def next_generation(value: int) -> int:
+    """Directory sequence numbers wrap, unlike diagnostic totals."""
+    return (value + 1) & 0xFFFFFFFF
+
+
 async def checkpoints(reports: ReportSubscription) -> AsyncIterator[TrpcPacket | None]:
     """None requests a generation check; EOF ends the stream."""
     while True:

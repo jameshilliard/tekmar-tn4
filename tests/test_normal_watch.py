@@ -39,7 +39,7 @@ if TYPE_CHECKING:
     from tekmar_tn4 import Tn4State
 
 _CAP = "0101f04b54"
-_SUPPORT = "0401f04b54070005bf2e"  # Ordered active reads without subnet discovery.
+_SUPPORT = "0401f04b54080005bf2e"  # Ordered active reads without subnet discovery.
 _ID = "03354000000000000000"
 _MODE = "03354000000003000000"
 _PLANT = 104103
@@ -381,7 +381,7 @@ class NormalWatchTests(unittest.IsolatedAsyncioTestCase):
                 if block_id == 0:
                     for path in paths.values():
                         plant_report(wire, identity(_PLANT, path=path))
-            wire.queue_packet(trace("05 04 0300000000000000"))
+            wire.queue_packet(trace("05 04 03000000"))
             plant_report(wire, block(0x41, b"\x01\x04", paths[2]), traced=False)
             plant_report(wire, block(0x41, b"\x01\x05", paths[3]))
             remaining = {(2, 0), (3, 0x50)}  # Reidentify port 2, continue port 3.
@@ -430,7 +430,7 @@ class NormalWatchTests(unittest.IsolatedAsyncioTestCase):
             if change != "gap":
                 wire.queue_packet(record(heat))
             if change == "gap":
-                wire.queue_packet(trace("05 08 0100000000000000"))
+                wire.queue_packet(trace("05 08 01000000"))
             elif change == "move":
                 move = frame(0x3E7, bytes.fromhex("3507"), Tn4Path(3, 0x35, 8))
                 wire.queue_packet(record(move))
@@ -464,7 +464,7 @@ class NormalWatchTests(unittest.IsolatedAsyncioTestCase):
         async def gateway() -> None:
             await start(wire, "08")
             await wire.expect(_CAP)
-            wire.feed("0401f04b54070005bf1e")
+            wire.feed("0401f04b54080005bf1e")
             await restore(wire)
 
         async with TekmarTn4Client(wire) as client, asyncio.TaskGroup() as tasks:

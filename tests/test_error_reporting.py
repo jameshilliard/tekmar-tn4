@@ -24,23 +24,23 @@ from tekmar_tn4.protocol.tpck import serialize
 from .test_bridge import listen, management
 from .test_management import Script
 
-_NORMAL = ("0101f04b54", "0401f04b540700050f")
-_RAW = ("0101f04b54", "0401f04b540701050f")
+_NORMAL = ("0101f04b54", "0401f04b540800050f")
+_RAW = ("0101f04b54", "0401f04b540801050f")
 _STATUS = ("010cf04b54", "040cf04b5404")
 _STOP = ("000cf04b5400", "030cf04b5400")
 _RESTORE = ("000cf04b5404", "030cf04b5404")
-_CRC = "0102ffffffff0100000001000000"
-_BREAK = "0583000000000100000000000000"
+_CRC = "0102ffffffff01000080"
+_BREAK = "05830000000001000000"
 
 
 class ErrorReportingTests(unittest.IsolatedAsyncioTestCase):
     def test_output_rejections_are_gateway_counters(self) -> None:
-        payload = bytes.fromhex("05 88 04000000 0800000001000000")
+        payload = bytes.fromhex("05 88 04000000 08000080")
         assert GatewayErrorCounter.decode(payload) == GatewayErrorCounter(
             ErrorSource.GATEWAY,
             ErrorReason.UART_OUTPUT_DROP,
             4,
-            (1 << 32) + 8,
+            (1 << 31) + 8,
         )
         with self.assertRaises(ProtocolError):
             GatewayErrorCounter.decode(b"\x04" + payload[1:])
@@ -67,7 +67,7 @@ class ErrorReportingTests(unittest.IsolatedAsyncioTestCase):
                     ErrorSource.PORT_1,
                     ErrorReason.CRC,
                     0xFFFFFFFF,
-                    (1 << 32) + 1,
+                    (1 << 31) + 1,
                 )
                 with self.assertRaises(ValueError):
                     await errors.counter(ErrorSource.GATEWAY, ErrorReason.CRC)
@@ -78,9 +78,9 @@ class ErrorReportingTests(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         report = "020cf04b54"
-        later_crc = "0102000000000200000001000000"
-        before = "0101010000000100000000000000"
-        other_port = "0201010000000100000000000000"
+        later_crc = "01020000000002000080"
+        before = "01010100008000000000"
+        other_port = "02010100008000000000"
         script = Script(
             _NORMAL,
             _STATUS,
@@ -111,7 +111,7 @@ class ErrorReportingTests(unittest.IsolatedAsyncioTestCase):
                     ErrorSource.GATEWAY,
                     ErrorReason.UART_BREAK,
                 )
-                assert (await anext(events)).count == (1 << 32) + 2
+                assert (await anext(events)).count == (1 << 31) + 2
                 assert await anext(events) == snapshot
                 with self.assertRaisesRegex(ProtocolError, "already has an owner"):
                     await ErrorReporting(client).set_sources([])
@@ -173,7 +173,7 @@ class ErrorReportingTests(unittest.IsolatedAsyncioTestCase):
         assert not script.rows
 
     async def test_firmware_without_the_feature_receives_only_a_probe(self) -> None:
-        for reply in ("0400000000", "0401f04b5407010507"):
+        for reply in ("0400000000", "0401f04b5408010507"):
             script = Script(("0101f04b54", reply))
             async with TekmarTn4Client(script) as client:
                 with self.assertRaisesRegex(ProtocolError, "does not advertise"):
@@ -195,10 +195,10 @@ class ErrorReportingTests(unittest.IsolatedAsyncioTestCase):
             writer: asyncio.StreamWriter,
         ) -> None:
             for request, reply in (
-                (caps, management(1, 4, bytes.fromhex("0700050f"))),
+                (caps, management(1, 4, bytes.fromhex("0800050f"))),
                 (management(2, 0, b"\x01\x01"), management(2, 3, b"\x01\x01")),
                 (management(9, 0, b"\0"), management(9, 3, b"\0")),
-                (caps, management(1, 4, bytes.fromhex("0701050f"))),
+                (caps, management(1, 4, bytes.fromhex("0801050f"))),
                 (management(12, 1), management(12, 4, b"\0")),
                 (management(12, 0, b"\x02"), management(12, 3, b"\x02")),
                 (
@@ -224,13 +224,13 @@ class ErrorReportingTests(unittest.IsolatedAsyncioTestCase):
             ):
                 assert await stream.send(1, body) == TxResult(1, TxStatus.ACK)
                 assert await stream.read() == Tn4Frame(0, 0, body)
-                assert (await anext(events)).count == (1 << 32) + 1
+                assert (await anext(events)).count == (1 << 31) + 1
 
     async def test_cli_attaches_to_raw_without_selecting_mode_or_setting_acks(
         self,
     ) -> None:
         caps = management(1, 1)
-        reply = management(1, 4, bytes.fromhex("0701050f"))
+        reply = management(1, 4, bytes.fromhex("0801050f"))
 
         async def app(
             reader: asyncio.StreamReader,

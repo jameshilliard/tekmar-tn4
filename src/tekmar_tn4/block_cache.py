@@ -25,10 +25,10 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
 
 NORMAL_BLOCK_CACHE_METHOD = 0x544BF017
-_STATS = Struct("<BHH3QBHHBB")
+_STATS = Struct("<BHH3IBHHBB")
 _CURSOR = Struct("<BH")
-_ROW = Struct("<BHQBBB")
-_AUDIT = Struct("<BQIBBBHBB8s8s")
+_ROW = Struct("<BHIBBB")
+_AUDIT = Struct("<BIIBBBHBB8s8s")
 _MAX_NODE = 0x1F
 _MIN_PAYLOAD = 3
 _MAX_PAYLOAD = 63

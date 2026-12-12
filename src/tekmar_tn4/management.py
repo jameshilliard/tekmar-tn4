@@ -105,6 +105,7 @@ if TYPE_CHECKING:
     from .raw import NativeBlockBatch, TxResult
     from .status_cache import CachedStatus, StatusSnapshot
 
+_HANDOFF_VERSION = 7  # Same build record and ISP handoff; no application traffic.
 _CAPABILITY_BYTES = 4
 _LINK_RESULT_BYTES = 2  # physical port and link outcome
 _BUSY = b"\x01"
@@ -308,7 +309,7 @@ class BridgeCapabilities:
         )
 
     @classmethod
-    def from_payload(cls, data: bytes) -> Self:
+    def from_payload(cls, data: bytes, *, for_installation: bool = False) -> Self:
         if len(data) >= _CAPABILITY_BYTES:
             version, mode, ports = data[:3]
             flags = int.from_bytes(data[3:], "little")
@@ -320,7 +321,13 @@ class BridgeCapabilities:
             if mode in BridgeMode and (
                 management_only or any(ports == t.ports for t in FirmwareTarget)
             ):
-                if version != WIRE_VERSION:
+                # Identification and ROM handoff precede application negotiation.
+                installable = (
+                    for_installation
+                    and version == _HANDOFF_VERSION
+                    and flags & BridgeFeature.ROM_UPDATE
+                )
+                if version != WIRE_VERSION and not installable:
                     msg = (
                         f"unsupported custom bridge wire version {version}; "
                         f"expected {WIRE_VERSION}"
@@ -636,7 +643,8 @@ class BridgeManagement(_Management):
         async with watch_directory(
             self._session,
             BridgeMethod.NORMAL_PRESENCE,
-            self.presence.follow,
+            # Keep the last delivered membership across subscription retries.
+            partial(self.presence.follow, known=set()),
         ) as stream:
             yield stream
 

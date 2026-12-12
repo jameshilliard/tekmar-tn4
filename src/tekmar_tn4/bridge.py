@@ -224,7 +224,7 @@ class BridgeClient:
                     raise
         return await self._call(BridgeMethod.CAPABILITIES)
 
-    async def identify(self) -> BridgeCapabilities:
+    async def identify(self, *, for_installation: bool = False) -> BridgeCapabilities:
         """Negotiate the current custom protocol and its active framing mode."""
         async with self._transaction():
             # A reconnect may start in Raw mode. Discard pre-negotiation
@@ -241,7 +241,10 @@ class BridgeClient:
                 raise ProtocolError(msg) from err
             finally:
                 self._parser.strict_checksum = True
-            caps = BridgeCapabilities.from_payload(data)
+            caps = BridgeCapabilities.from_payload(
+                data,
+                for_installation=for_installation,
+            )
             self._features = caps.features
             self._ports = caps.field_ports
             self._parser.literal_header = caps.mode is BridgeMode.RAW

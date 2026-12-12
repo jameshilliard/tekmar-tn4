@@ -27,13 +27,11 @@ from tekmar_tn4.management import BridgeMethod
 from tekmar_tn4.session import DEFAULT_REPORT_BACKLOG
 
 DIRECTORY = bytes.fromhex(
-    "00 0002 0100 0800000000000000 0300000000000000 0100000000000000 "
-    "08 4007 0200 01 01",
+    "00 0002 0100 08000000 03000000 01000000 08 4007 0200 01 01",
 )
-ROW = bytes.fromhex("01 2a00 0800000000000000 02 aa 0c 1400 02 ff01")
+ROW = bytes.fromhex("01 2a00 08000000 02 aa 0c 1400 02 ff01")
 CHANGE = bytes.fromhex(
-    "02 0100000000000000 34120000 02 aa 0c 1400 00 02 "
-    "0000000000000000 0001000000000000",
+    "02 01000000 34120000 02 aa 0c 1400 00 02 0000000000000000 0001000000000000",
 )
 
 
@@ -83,8 +81,8 @@ class TestBlockCache(IsolatedAsyncioTestCase):
     async def test_invalid_rows_are_not_imported_as_state(self) -> None:
         for tail in ("44000207", "1400850102", "14002101020304"):
             with self.subTest(tail=tail), self.assertRaises(ProtocolError):
-                self.cache.decode_delta(ROW[:14] + bytes.fromhex(tail))
-        for bad in (b"", b"\x01", b"\x03\x00", ROW[:13] + b"\xff" + ROW[14:]):
+                self.cache.decode_delta(ROW[:10] + bytes.fromhex(tail))
+        for bad in (b"", b"\x01", b"\x03\x00", ROW[:9] + b"\xff" + ROW[10:]):
             with self.subTest(bad=bad), self.assertRaises(ProtocolError):
                 self.cache.decode_delta(bad)
         self.responses[bytes.fromhex("012b00")] = bytes.fromhex("012b00") + ROW[1:]
@@ -102,6 +100,23 @@ class TestBlockCache(IsolatedAsyncioTestCase):
         self.responses[b"\x02\x00"] = b"\x02\0" + CHANGE[1:-8] + bytes(8)
         with self.assertRaises(ProtocolError):
             _ = [c async for c in self.cache.changes()]
+
+    async def test_live_generation_wraps_without_losing_a_valid_delta(self) -> None:
+        self.responses[b""] = DIRECTORY[:5] + bytes.fromhex("ffffffff") + DIRECTORY[9:]
+        queue: asyncio.Queue[
+            tuple[TrpcPacket, TrpcCommand | None] | BaseException | None
+        ] = asyncio.Queue()
+        reports = ReportSubscription(queue, lambda: None)
+        async with aclosing(self.cache.follow(reports)) as stream:
+            assert (await anext(stream)).generation == 0xFFFFFFFF
+            packet = TrpcPacket(
+                TrpcService.REPORT,
+                BridgeMethod.NORMAL_BLOCK_CACHE,
+                extra=ROW[:3] + bytes(4) + ROW[7:],
+            )
+            queue.put_nowait((packet, None))
+            change = await anext(stream)
+            assert isinstance(change, CachedBlock) and change.generation == 0
 
     async def test_concurrent_snapshot_delta_and_resync(self) -> None:
         queue: asyncio.Queue[
@@ -122,9 +137,9 @@ class TestBlockCache(IsolatedAsyncioTestCase):
 
         async def request(body: bytes) -> bytes:
             if body == bytes.fromhex("010000") and self.responses[body] != body:
-                send(ROW[:3] + (9).to_bytes(8, "little") + ROW[11:-1] + b"\0")
+                send(ROW[:3] + (9).to_bytes(4, "little") + ROW[7:-1] + b"\0")
                 self.responses[b""] = (
-                    DIRECTORY[:5] + (9).to_bytes(8, "little") + DIRECTORY[13:]
+                    DIRECTORY[:5] + (9).to_bytes(4, "little") + DIRECTORY[9:]
                 )
             return await self.request(body)
 
@@ -134,7 +149,7 @@ class TestBlockCache(IsolatedAsyncioTestCase):
             snapshot = await anext(updates)
             assert isinstance(snapshot, BlockCacheSnapshot)
             assert snapshot.generation == 9 and snapshot.rows[0].payload[-1] == 0
-            send(ROW[:3] + (10).to_bytes(8, "little") + ROW[11:])
+            send(ROW[:3] + (10).to_bytes(4, "little") + ROW[7:])
             delta = await anext(updates)
             assert isinstance(delta, CachedBlock) and delta.generation == 10
             self.responses[bytes.fromhex("010000")] = bytes.fromhex("010000")
@@ -159,10 +174,7 @@ class TestBlockCache(IsolatedAsyncioTestCase):
                 before = await anext(stream)
                 assert isinstance(before, BlockCacheSnapshot) and before.generation == 8
                 self.responses[b""] = (
-                    DIRECTORY[:3]
-                    + bytes(2)
-                    + (9).to_bytes(8, "little")
-                    + DIRECTORY[13:]
+                    DIRECTORY[:3] + bytes(2) + (9).to_bytes(4, "little") + DIRECTORY[9:]
                 )
                 self.responses[bytes.fromhex("010000")] = bytes.fromhex("010000")
                 after = await anext(stream)

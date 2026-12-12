@@ -139,7 +139,7 @@ class RawTests(unittest.IsolatedAsyncioTestCase):
             await self.tx.get()
 
             def gap(mask: int) -> None:
-                self.stream.feed(Packet(1, bytes([5, mask, 1]) + bytes(7)))
+                self.stream.feed(Packet(1, bytes([5, mask, 1]) + bytes(3)))
 
             gap(2)
             assert await self.stream.read() == GatewayTraceGap(1, 2)

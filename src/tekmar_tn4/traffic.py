@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from struct import Struct
 from typing import TYPE_CHECKING
 
+from ._bridge_diagnostics import MAX_COUNTER
 from .constants import TN4_PORTS
 from .devices.state import Tn4Path
 from .exceptions import ProtocolError
@@ -13,13 +14,12 @@ from .exceptions import ProtocolError
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
 
-_DIRECTORY = Struct("<HH")
+_DIRECTORY = Struct("<HHI")
 _INDEX = Struct("<H")
-_PORT = Struct("<B7Q")
-_PATH = Struct("<4B4Q")
-_ENTRY = Struct("<H3B4Q")
+_PORT = Struct("<B7I")
+_PATH = Struct("<4B4I")
+_ENTRY = Struct("<H3B4I")
 _MAX_NATIVE_NODE = 31
-_MAX_COUNTER = (1 << 64) - 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,7 +32,7 @@ class FrameCounts:
     @property
     def tx_attempts(self) -> int:
         """All recorded attempts, not just acknowledged completions."""
-        return min(_MAX_COUNTER, self.tx_ack + self.tx_no_ack + self.tx_failed)
+        return min(MAX_COUNTER, self.tx_ack + self.tx_no_ack + self.tx_failed)
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,7 +60,7 @@ def _unpack(layout: Struct, body: bytes) -> tuple[int, ...]:
 
 
 class TrafficCounters:
-    """Read boot-lifetime counters on the active session without changing modes."""
+    """Read boot-lifetime port counters and retained per-device route totals."""
 
     def __init__(self, request: Callable[[bytes], Awaitable[bytes]]) -> None:
         self._request = request
@@ -97,17 +97,32 @@ class TrafficCounters:
         return DeviceTraffic(path, FrameCounts(*values)) if present else None
 
     async def devices(self) -> AsyncIterator[DeviceTraffic]:
-        """Enumerate paths allocated at the start of the read, even quiet ones."""
-        capacity, used = _unpack(_DIRECTORY, await self._request(b""))
-        if not capacity or used > capacity:
-            msg = "invalid traffic directory size"
-            raise ProtocolError(msg)
-        for index in range(used):
-            i, p, s, n, *values = _unpack(
-                _ENTRY,
-                await self._request(_INDEX.pack(index)),
-            )
-            if i != index or p not in TN4_PORTS or n > _MAX_NATIVE_NODE:
-                msg = "invalid traffic directory entry"
+        """Yield one generation of paths; never combine recycled row indices."""
+        for _ in range(3):
+            before = _unpack(_DIRECTORY, await self._request(b""))
+            capacity, used, _generation = before
+            if not capacity or used > capacity:
+                msg = "invalid traffic directory size"
                 raise ProtocolError(msg)
-            yield DeviceTraffic(Tn4Path(p, s, n), FrameCounts(*values))
+            rows = {}
+            for index in range(used):
+                key = _INDEX.pack(index)
+                body = await self._request(key)
+                if body == key:
+                    break
+                i, p, s, n, *values = _unpack(_ENTRY, body)
+                if i != index or p not in TN4_PORTS or n > _MAX_NATIVE_NODE:
+                    msg = "invalid traffic directory entry"
+                    raise ProtocolError(msg)
+                path = Tn4Path(p, s, n)
+                rows[path] = DeviceTraffic(path, FrameCounts(*values))
+            if before != _unpack(_DIRECTORY, await self._request(b"")):
+                continue
+            if len(rows) != used:
+                msg = "inconsistent traffic directory"
+                raise ProtocolError(msg)
+            for row in rows.values():
+                yield row
+            return
+        msg = "traffic directory changed during every read"
+        raise ProtocolError(msg)

@@ -6,7 +6,7 @@ from abc import ABC, abstractmethod
 from enum import Enum
 from typing import TYPE_CHECKING, Protocol
 
-from ._directory_watch import checkpoints
+from ._directory_watch import checkpoints, next_generation
 from .exceptions import ProtocolError
 
 if TYPE_CHECKING:
@@ -62,6 +62,7 @@ class SlotDirectory[R: Slot, S: DirectoryStats, P: Versioned](ABC):
         if not end.reporting:
             await self.set_reporting(enabled=True)
             return None
+        # Redo a walk crossing a reset or wrap before ordering its deltas.
         if end.generation < start.generation:
             return None
         gen = start.generation
@@ -101,7 +102,10 @@ class SlotDirectory[R: Slot, S: DirectoryStats, P: Versioned](ABC):
                     delta = self.decode_delta(packet.extra)
                 except ProtocolError:
                     break
-                if isinstance(delta, CacheNotice) or delta.generation != gen + 1:
+                if isinstance(
+                    delta,
+                    CacheNotice,
+                ) or delta.generation != next_generation(gen):
                     break
                 gen = delta.generation
                 yield delta

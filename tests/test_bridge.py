@@ -91,7 +91,7 @@ def management(method: int, service: int, body: bytes = b"") -> bytes:
     )
 
 
-RAW_CAPABILITIES = management(1, 4, bytes([7, 0, 5, 3]))
+RAW_CAPABILITIES = management(1, 4, bytes([8, 0, 5, 3]))
 
 
 def build_record(
@@ -277,7 +277,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
                 writer.write(RAW_CAPABILITIES)
                 assert await reader.readexactly(len(update)) == update
                 return  # Disconnect after receipt but before acknowledging.
-            writer.write(management(1, 4, bytes([7, 1, 5, 3])))
+            writer.write(management(1, 4, bytes([8, 1, 5, 3])))
             assert await reader.readexactly(len(select)) == select
             writer.write(management(2, 3, bytes(2)))
             assert await reader.readexactly(len(probe)) == probe
@@ -414,7 +414,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             # Ignore a bad captured checksum before identification.
             writer.write(
                 b"\xca\x01\x01\x00\xff\x35"
-                + management(1, 4, bytes([7, 1, 5, 3]))
+                + management(1, 4, bytes([8, 1, 5, 3]))
                 + capture,
             )
             build = management(4, 1)
@@ -481,14 +481,20 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         if self.target is FirmwareTarget.GATEWAY_485 and revision == "f" * 40:
             writer.write(management(1, 4, bytes([7, 0, 0, 2])))
         else:
-            writer.write(management(1, 4, bytes([7, 0, ports, 3])))
+            writer.write(
+                management(
+                    1,
+                    4,
+                    bytes([7 if revision == "f" * 40 else 8, 0, ports, 3]),
+                ),
+            )
         request = management(4, 1)
         if first := await reader.read(1):
             assert first + await reader.readexactly(len(request) - 1) == request
             writer.write(management(4, 4, build_record(revision, *self.target.value)))
 
     async def test_custom_panel_stream_and_echo(self) -> None:
-        high = 1 << 40
+        high = 1 << 31
 
         async def app(
             reader: asyncio.StreamReader,
@@ -508,7 +514,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
                     management(
                         7,
                         4,
-                        struct.pack("<2I2Q3I", 1, 1, high, high + 1, 0, 0, 0),
+                        struct.pack("<7I", 1, 1, high, high + 1, 0, 0, 0),
                     ),
                 ),
                 (
@@ -517,7 +523,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
                     management(
                         10,
                         4,
-                        struct.pack("<2I5Q5I", 0xFFFFFFFF, 4, *([3] * 5), *([0] * 5)),
+                        struct.pack("<12I", 0xFFFFFFFF, 4, *([3] * 5), *([0] * 5)),
                     ),
                 ),
                 (
@@ -526,7 +532,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
                     management(
                         10,
                         4,
-                        struct.pack("<2I5Q5I", 2, 9, 3, 3, high + 3, 3, 3, *range(5)),
+                        struct.pack("<12I", 2, 9, 3, 3, high + 3, 3, 3, *range(5)),
                     ),
                 ),
                 (2, management(2, 0, b"\x01\x01"), management(2, 3, b"\x01\x01")),
@@ -546,7 +552,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
                 req = management(3, 1, bytes([port]))
                 assert await reader.readexactly(len(req)) == req
                 writer.write(
-                    management(3, 4, struct.pack("<BQQ", port, high + port, high + 1)),
+                    management(3, 4, struct.pack("<BII", port, high + port, high + 1)),
                 )
 
         async with listen(app) as endpoint, open_gateway(endpoint) as client:
@@ -1027,7 +1033,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             for port in range(5):
                 query = management(3, 1, bytes([port]))
                 assert await reader.readexactly(len(query)) == query
-                writer.write(management(3, 4, bytes([port]) + bytes(16)))
+                writer.write(management(3, 4, bytes([port]) + bytes(8)))
 
         async with listen(app) as endpoint, asyncio.timeout(5):
             stdout = StringIO()
@@ -1091,7 +1097,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         stop = management(2, 0, bytes(2)), management(2, 3, bytes(2))
         ack = management(9, 0, b"\x08"), management(9, 3, b"\x08")
         stats = [
-            (management(3, 1, bytes([p])), management(3, 4, bytes([p]) + bytes(16)))
+            (management(3, 1, bytes([p])), management(3, 4, bytes([p]) + bytes(8)))
             for p in range(5)
         ]
 
@@ -1117,7 +1123,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
                 assert first + await reader.readexactly(len(caps) - 1) == caps
                 writer.write(RAW_CAPABILITIES)
                 steps = [
-                    (management(7, 1), management(7, 4, bytes(36))),
+                    (management(7, 1), management(7, 4, bytes(28))),
                     (management(4, 1), management(4, 4, build_record("1" * 40))),
                     mode,
                     (ack[0], ack[1] + rx_identity + rx_other + rx_fault + rx_group),
@@ -1459,7 +1465,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             assert await reader.readexactly(6) == b"?\r\nJ\r\n"
             caps = management(1, 1)
             assert await reader.readexactly(len(caps)) == caps
-            writer.write(management(1, 4, bytes.fromhex("07000503")))
+            writer.write(management(1, 4, bytes.fromhex("08000503")))
             info = management(4, 1)
             assert await reader.readexactly(len(info)) == info
             writer.write(management(4, 4, build_record("1" * 40, 485, 1)))

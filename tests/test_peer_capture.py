@@ -28,7 +28,7 @@ from tekmar_tn4.protocol.packet import Packet
 from .test_management import Script
 from .test_normal_block import Wire
 
-_CAPS = "0401f04b54070005bf0e"
+_CAPS = "0401f04b54080005bf0e"
 _IDENTITY = "6e7161c8 00001f 0d8e01 7904"
 _STATUS = "7d7161c2 8fe1"
 
@@ -41,7 +41,7 @@ async def start(wire: Wire, mask: str) -> None:
     await wire.expect("0101f04b54")
     wire.feed(_CAPS)
     await wire.expect("010bf04b54")
-    wire.feed("040bf04b5410" + "00" * 40)
+    wire.feed("040bf04b5410" + "00" * 20)
     await wire.expect("000bf04b54" + mask)
     wire.queue_packet(trace("00 04 00000000" + _STATUS + " 00"))
     wire.feed("030bf04b54" + mask)
@@ -54,14 +54,14 @@ async def restore(wire: Wire, *, tail: bool = False) -> None:
     wire.feed("030bf04b5410")
     wire.queue_packet(trace("00 04 04000000" + _STATUS + " 00"))
     await wire.expect("010bf04b54")
-    wire.feed("040bf04b5410" + "00" * 40)
+    wire.feed("040bf04b5410" + "00" * 20)
 
 
 class PeerCaptureTests(unittest.IsolatedAsyncioTestCase):
     async def test_follow_existing_trace_never_changes_mask_or_consumes_owner_records(
         self,
     ) -> None:
-        state = "040bf04b5404" + "00" * 40
+        state = "040bf04b5404" + "00" * 20
         wire = Script(
             ("0101f04b54", _CAPS),
             ("010bf04b54", state),
@@ -88,7 +88,7 @@ class PeerCaptureTests(unittest.IsolatedAsyncioTestCase):
         assert not wire.rows
 
     async def test_follow_refuses_a_disabled_port_and_wakes_on_owner_exit(self) -> None:
-        wire = Script(("0101f04b54", _CAPS), ("010bf04b54", "040bf04b5404" + "00" * 40))
+        wire = Script(("0101f04b54", _CAPS), ("010bf04b54", "040bf04b5404" + "00" * 20))
         async with TekmarTn4Client(wire) as client, asyncio.timeout(1):
             follower = NormalPeerCapture(4, 4, None)
             with ExitStack() as owner:
@@ -118,9 +118,9 @@ class PeerCaptureTests(unittest.IsolatedAsyncioTestCase):
                 "01 02 01000000" + _STATUS + " 03 00",  # gateway transmit
                 "00 02 01000000" + _STATUS + " 02",  # early start
                 "00 02 01000000" + _STATUS + " 80",  # unrecognized flags
-                "05 01 0300000000000000",  # no selected port
+                "05 01 03000000",  # no selected port
                 "00 02 01000000" + _IDENTITY + " 01",
-                "05 14 0300000000000000",
+                "05 14 03000000",
                 "04 04 02000000 02 0900 8080",
             ):
                 wire.queue_packet(trace(row))
@@ -176,7 +176,7 @@ class PeerCaptureTests(unittest.IsolatedAsyncioTestCase):
                         await task
 
     async def test_old_firmware_refused_before_touching_mask(self) -> None:
-        script = Script(("0101f04b54", "0401f04b54070005bf06"))
+        script = Script(("0101f04b54", "0401f04b54080005bf06"))
         async with TekmarTn4Client(script) as client:
             with self.assertRaisesRegex(ProtocolError, "Normal trace requires"):
                 async with BridgeManagement(client).peer_capture():
@@ -192,7 +192,7 @@ class PeerCaptureTests(unittest.IsolatedAsyncioTestCase):
         for row in (
             "00 02 01000000 6e7161c8 00001f 499d01 ca04 00",
             "00 02 02000000 6f7161c3 84013c 00",
-            "05 04 0100000000000000",
+            "05 04 01000000",
         ):
             peers.record(trace(row), outbound=False)
         history: list[tuple[str | None, int | None]] = []
@@ -226,7 +226,7 @@ class PeerCaptureTests(unittest.IsolatedAsyncioTestCase):
             "00 00 00000000" + _STATUS + " 00",
             "00 00 00000000" + _IDENTITY + " 00",
             "00 01 00000000" + _IDENTITY + " 00",
-            "05 01 0200000000000000",
+            "05 01 02000000",
             "00 00 00000000" + _STATUS + " 00",
         ):
             peers.record(trace(row), outbound=False)
@@ -242,7 +242,7 @@ class PeerCaptureTests(unittest.IsolatedAsyncioTestCase):
             (0, False),
             (1, True),
         ]
-        peers.record(trace("05 00 0100000000000000"), outbound=False)
+        peers.record(trace("05 00 01000000"), outbound=False)
         with self.assertRaisesRegex(ProtocolError, "trace record"):
             await peers.read()
 
@@ -253,7 +253,7 @@ class PeerCaptureTests(unittest.IsolatedAsyncioTestCase):
 
         async def gateway() -> None:
             await start(wire, "1f")
-            wire.queue_packet(trace("05 14 0300000000000000"))
+            wire.queue_packet(trace("05 14 03000000"))
             wire.queue_packet(trace("00 02 00000000" + _STATUS + " 00"))
             await restore(wire)
 

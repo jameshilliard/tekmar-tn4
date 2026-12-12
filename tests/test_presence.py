@@ -8,12 +8,15 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
 
 from tekmar_tn4 import (
+    BridgeManagement,
     DeviceDirectory,
+    NullTransport,
     PresenceChange,
     PresenceEvent,
     PresenceSnapshot,
     ProtocolError,
     ReportSubscription,
+    TekmarTn4Client,
     Tn4Path,
     TrpcCommand,
     TrpcPacket,
@@ -22,8 +25,7 @@ from tekmar_tn4 import (
 from tekmar_tn4.management import BridgeMethod
 
 STATS = bytes.fromhex(
-    "00 9b 01 0500000000000000 14000000 0200000000000000 "
-    "0100000000000000 0900000000000000 01",
+    "00 9b 01 05000000 14000000 02000000 01000000 09000000 01",
 )
 ROW = bytes.fromhex("01 aa 07 06 0e000000")
 CURSOR = bytes.fromhex("0100")
@@ -59,6 +61,42 @@ class PresenceTests(IsolatedAsyncioTestCase):
                 self.replies[CURSOR] = invalid
                 await directory.snapshot()
 
+    async def test_resubscription_keeps_routes_across_failed_resync(self) -> None:
+        fail = False
+
+        async def request(body: bytes) -> bytes:
+            nonlocal fail
+            if fail:
+                fail = False
+                raise TimeoutError
+            return await self.request(body)
+
+        transport = NullTransport()
+        async with TekmarTn4Client(transport) as client, asyncio.timeout(3):
+            manager = BridgeManagement(client)
+            manager.presence = DeviceDirectory(request, self.update)
+            with patch("tekmar_tn4._directory_watch._RETRY_SECONDS", 0):
+                async with manager.watch_presence() as stream:
+                    first = await anext(stream)
+                    assert isinstance(first, PresenceSnapshot)
+                    assert not first.retired_paths
+                    fail = True
+                    self.replies[b""] = (
+                        STATS[:3] + (6).to_bytes(4, "little") + STATS[7:]
+                    )
+                    self.replies[CURSOR] = CURSOR + ROW[:3] + b"\x02" + ROW[4:]
+                    transport.queue_packet(
+                        TrpcPacket(
+                            TrpcService.REPORT,
+                            BridgeMethod.NORMAL_PRESENCE,
+                            extra=bytes.fromhex("03 06000000 14000000"),
+                        ).to_packet(),
+                    )
+                    after = await anext(stream)
+                    assert isinstance(after, PresenceSnapshot)
+                    assert after.retired_paths == {Tn4Path(2, 0xAA, 7)}
+                    assert self.updates == [b"\x01", b"\x01"]
+
     async def test_returns_and_generation_gaps(self) -> None:
         queue: asyncio.Queue[
             tuple[TrpcPacket, TrpcCommand | None] | BaseException | None
@@ -72,7 +110,7 @@ class PresenceTests(IsolatedAsyncioTestCase):
                     TrpcService.REPORT,
                     BridgeMethod.NORMAL_PRESENCE,
                     extra=b"\x02"
-                    + generation.to_bytes(8, "little")
+                    + generation.to_bytes(4, "little")
                     + bytes.fromhex("15000000")
                     + ROW,
                 )
@@ -82,7 +120,7 @@ class PresenceTests(IsolatedAsyncioTestCase):
                 isinstance(change, PresenceEvent)
                 and change.change is PresenceChange.RETURNED
             )
-            self.replies[b""] = STATS[:3] + (8).to_bytes(8, "little") + STATS[11:]
+            self.replies[b""] = STATS[:3] + (8).to_bytes(4, "little") + STATS[7:]
             snap = await anext(stream)
             assert isinstance(snap, PresenceSnapshot) and snap.stats.generation == 8
         assert self.updates == [b"\x01"]
@@ -106,8 +144,12 @@ class PresenceTests(IsolatedAsyncioTestCase):
                 asyncio.timeout(2),
             ):
                 assert isinstance(await anext(stream), PresenceSnapshot)
-                self.replies[b""] = bytes.fromhex("00 9b 00") + bytes(37)
+                self.replies[b""] = bytes.fromhex("00 9b 00") + bytes(21)
                 after = await anext(stream)
                 assert isinstance(after, PresenceSnapshot)
                 assert after.stats.generation == 0 and not after.devices
+                assert after.retired_paths == {
+                    Tn4Path(1, 0xAA, 7),
+                    Tn4Path(2, 0xAA, 7),
+                }
                 assert self.updates == [b"\x01", b"\x01"]

@@ -20,10 +20,10 @@ if TYPE_CHECKING:
     from tekmar_tn4 import Tn4Frame
 
 _CAP = "0101f04b54"
-_SUPPORT = "0401f04b54070005bf2e"  # Only the targeted reads used by these scripts.
-_SCAN_SUPPORT = "0401f04b54070005bf3e"
+_SUPPORT = "0401f04b54080005bf2e"  # Only the targeted reads used by these scripts.
+_SCAN_SUPPORT = "0401f04b54080005bf3e"
 _TRACE = "010bf04b54"
-_COUNTS = "00" * 40
+_COUNTS = "00" * 20
 _ID = "03354000000000000000"
 _LOOP = bytes.fromhex("bc07 00c0 9828 2211 fe")
 
@@ -231,7 +231,7 @@ class NativeMonitorTests(unittest.IsolatedAsyncioTestCase):
             await wait_for_port_check(monitor, other.port)
             gateway.report(identity(200003, path=path))
             await gateway.request_master(path.port)
-            gateway.send("05080100000000000000", packet_type=0xD0)
+            gateway.send("050801000000", packet_type=0xD0)
             gateway.report(identity(200004, path=path))
             gateway.expire_master(path.port)
             await gateway.request_master(path.port)
@@ -260,13 +260,13 @@ class NativeMonitorTests(unittest.IsolatedAsyncioTestCase):
             assert monitor.state.identity(quiet) is None
             gateway.report(identity(200003, path=quiet))
             await wait_for_product(monitor, 200003, quiet)
-            gateway.send("05040100000000000000", packet_type=0xD0)  # Only port 2.
+            gateway.send("050401000000", packet_type=0xD0)  # Only port 2.
             gateway.report(claim)
             with self.assertRaises(TimeoutError):
                 async with asyncio.timeout(0.04):
                     await gateway.reader.read(1)
 
-            gateway.send("05080100000000000000", packet_type=0xD0)
+            gateway.send("050801000000", packet_type=0xD0)
             gateway.report(claim)
             await gateway.discover(master.port, master.subnet)
             assert monitor.state.identity(quiet) is None
@@ -461,7 +461,7 @@ class NativeMonitorTests(unittest.IsolatedAsyncioTestCase):
             assert not monitor.state.has_master_announcement(3)
             assert not monitor.state.port_subnets_checked(3)
 
-            gateway.send("05080100000000000000", packet_type=0xD0)
+            gateway.send("050801000000", packet_type=0xD0)
             gateway.report(frame(0x3CE, _LOOP, boiler))
             await gateway.request_master(3)
             gateway.complete_master(frame(0x3FF, slots, boiler))
@@ -507,7 +507,7 @@ class NativeMonitorTests(unittest.IsolatedAsyncioTestCase):
             tasks.create_task(fail())
             peer = await self.accepted.get()
             await peer.exchange(_CAP, _SUPPORT)
-            await peer.exchange(_CAP, "0401f04b540700050100")
+            await peer.exchange(_CAP, "0401f04b540800050100")
             assert await peer.reader.read() == b""
         assert isinstance(monitor.last_error, ProtocolError)
         assert monitor.management is None and self.accepted.empty()

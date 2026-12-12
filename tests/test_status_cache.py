@@ -5,10 +5,9 @@ from unittest import IsolatedAsyncioTestCase
 from tekmar_tn4 import CachedStatus, CacheNotice, ProtocolError, StatusCache, Tn4Path
 
 _DIRECTORY = bytes.fromhex(
-    "00 64 01 0800000000000000 46000000 0300000000000000 0100000000000000 01"
-    " 6c02 0400 0200000001000000 00000000000100",
+    "00 64 01 08000000 46000000 03000000 01000000 01 6c02 0400 02000080 00000000000100",
 )
-_ROW = bytes.fromhex("01 42 0800000000000000 41000000 01 02 44 03 d703 0080")
+_ROW = bytes.fromhex("01 42 08000000 41000000 01 02 44 03 d703 0080")
 
 
 class TestStatusCache(IsolatedAsyncioTestCase):
@@ -33,7 +32,7 @@ class TestStatusCache(IsolatedAsyncioTestCase):
             620,
             4,
         )
-        assert stats.evictions == 2**32 + 2
+        assert stats.evictions == 2**31 + 2
         assert stats.families.line == 1
         assert stats.families.io == 0
         rows = [r async for r in cache.rows()]
@@ -48,8 +47,8 @@ class TestStatusCache(IsolatedAsyncioTestCase):
 
     async def test_directory_rejects_impossible_totals(self) -> None:
         for response in (
-            _DIRECTORY[:32],
-            _DIRECTORY[:34] + b"\xff\xff" + _DIRECTORY[36:],
+            _DIRECTORY[:20],
+            _DIRECTORY[:22] + b"\xff\xff" + _DIRECTORY[24:],
             _DIRECTORY[:-1] + b"\x01",
         ):
 
@@ -60,7 +59,7 @@ class TestStatusCache(IsolatedAsyncioTestCase):
                 await StatusCache(request, request).stats()
 
     def test_channel_metadata_is_not_an_extension_of_the_peer_report(self) -> None:
-        head = _ROW[:14] + b"\x03" + _ROW[15:18]
+        head = _ROW[:10] + b"\x03" + _ROW[11:14]
         wire = bytes.fromhex("01 02 03 01 0100 aa")
         suffix = b"\x06w1\0\0\0\0"
         for mid in (0x1F2, 0x1F3):
@@ -77,13 +76,13 @@ class TestStatusCache(IsolatedAsyncioTestCase):
             head + bytes.fromhex("f301") + wire[:5] + suffix,
             head + bytes.fromhex("d703") + wire + suffix,
             head + bytes.fromhex("f501") + wire + suffix,
-            _ROW[:14] + b"\x04" + _ROW[15:],
+            _ROW[:10] + b"\x04" + _ROW[11:],
         ):
             with self.subTest(bad=bad), self.assertRaises(ProtocolError):
                 StatusCache.decode_delta(bad)
 
     def test_validation_keeps_sentinels_and_rejects_requests(self) -> None:
-        head = _ROW[:18]
+        head = _ROW[:14]
         valid = StatusCache.decode_delta(head + bytes.fromhex("7e01 09012affff"))
         assert isinstance(valid, CachedStatus)
         assert valid.message.payload.endswith(b"\xff\xff")
@@ -93,7 +92,7 @@ class TestStatusCache(IsolatedAsyncioTestCase):
                 StatusCache.decode_delta(head + bytes.fromhex(record))
 
     def test_line_and_discovery_reports_are_not_commands(self) -> None:
-        head = _ROW[:18]
+        head = _ROW[:14]
         for record in (
             "ff03",
             "ff03 000102",

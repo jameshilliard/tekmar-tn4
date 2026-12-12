@@ -145,7 +145,7 @@ async def install_firmware(
                 msg = "no confirmed LPC2146 ROM on the selected endpoint"
                 raise ProtocolError(msg)
             bridge = BridgeClient(wire)
-            caps = await bridge.identify()
+            caps = await bridge.identify(for_installation=True)
             info = await bridge.firmware_info()
             target = supported_target(info.target)
             if caps.ports != target.ports and not (
