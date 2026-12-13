@@ -86,7 +86,9 @@ async with manager.watch_status_cache() as updates:
 ```
 
 A snapshot **replaces** prior rows. Each row carries a source path, uptime
-timestamp, capture-gap flag and typed tN4 message. Snowmelt replies are
+timestamp and typed tN4 message. `row.capture_gap` marks possible loss
+since observation. `row.predates_return` marks a sample not reconfirmed
+since that peer returned after silence. Both can be true. Snowmelt replies are
 merged per key. Identical reports refresh the MCU timestamp silently; read
 the directory again for its current timestamp. A cache hit is not a fresh
 device read or a command confirmation.
@@ -94,7 +96,8 @@ device read or a command confirmation.
 For I/O, `row.io_report` and `row.decoded` include the last compatible
 discovery label and channel count when retained. `row.message` still
 contains only the most recent report, including any wire extension.
-Type changes and capture gaps invalidate metadata for subsequent values.
+Type changes, capture gaps and peer returns invalidate metadata for
+subsequent values.
 
 Compare `stats.used` with `stats.capacity` (slots) and `stats.payload_used`
 with `stats.payload_capacity` (bytes, including sample headers). Slots and

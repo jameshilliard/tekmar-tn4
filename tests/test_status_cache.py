@@ -94,10 +94,23 @@ class TestStatusCache(IsolatedAsyncioTestCase):
             head + bytes.fromhex("f301") + wire[:5] + suffix,
             head + bytes.fromhex("d703") + wire + suffix,
             head + bytes.fromhex("f501") + wire + suffix,
-            _ROW[:10] + b"\x04" + _ROW[11:],
+            _ROW[:10] + b"\x08" + _ROW[11:],
         ):
             with self.subTest(bad=bad), self.assertRaises(ProtocolError):
                 StatusCache.decode_delta(bad)
+
+    def test_peer_return_and_capture_gap_are_independent(self) -> None:
+        for flags, gap, before_return in (
+            (0, False, False),
+            (1, True, False),
+            (4, False, True),
+            (5, True, True),
+        ):
+            row = StatusCache.decode_delta(_ROW[:10] + bytes([flags]) + _ROW[11:])
+            assert isinstance(row, CachedStatus)
+            assert row.capture_gap is gap
+            assert row.predates_return is before_return
+            assert row.message.payload == b"\x00\x80"
 
     def test_validation_keeps_sentinels_and_rejects_requests(self) -> None:
         head = _ROW[:14]

@@ -27,6 +27,7 @@ _ROW = Struct("<BBIIBBBBH")
 _IO_SUFFIX = Struct("<B6s")
 _CAPTURE_GAP = 1
 _IO_METADATA = 2
+_PREDATES_RETURN = 4
 _ROW_TAG = 1
 _RESYNC = b"\x03"
 _MAX_NODE = 31
@@ -98,6 +99,7 @@ class CachedStatus:
     path: Tn4Path
     message: Tn4Message
     io_report: IoReport | None = None
+    predates_return: bool = False
 
     @property
     def decoded(self) -> dict[str, str | int | float]:
@@ -124,7 +126,7 @@ def _row(data: bytes) -> CachedStatus:
     if (
         tag != _ROW_TAG
         or slot > _MAX_SLOT
-        or flags & ~(_CAPTURE_GAP | _IO_METADATA)
+        or flags & ~(_CAPTURE_GAP | _IO_METADATA | _PREDATES_RETURN)
         or port not in TN4_PORTS
         or node > _MAX_NODE
         or mid not in _REPORT_IDS
@@ -163,6 +165,7 @@ def _row(data: bytes) -> CachedStatus:
         path,
         message,
         channel,
+        predates_return=bool(flags & _PREDATES_RETURN),
     )
 
 
