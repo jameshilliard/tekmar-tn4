@@ -12,17 +12,18 @@ from tekmar_tn4 import (
 )
 
 _DIRECTORY = bytes.fromhex(
-    "00 ff 01 08000000 46000000 03000000 01000000 01 0030 0c00 02000080 00000000000100",
+    "00 000a 0100 08000000 46000000 03000000 01000000 01 0030 0c00 "
+    "02000080 0058 0000 0000 0000 0000 0000 0100 0000",
 )
-_ROW = bytes.fromhex("01 42 08000000 41000000 01 02 44 03 d703 0080")
+_ROW = bytes.fromhex("01 4201 08000000 41000000 01 02 44 03 d703 0080")
 
 
 class TestStatusCache(IsolatedAsyncioTestCase):
     async def test_read_walk_uses_only_the_echoed_ram_cursor(self) -> None:
         responses = {
             b"": _DIRECTORY,
-            b"\x01\0": b"\x01\0" + _ROW[1:],
-            b"\x01C": b"\x01C",
+            b"\x01\0\0": b"\x01\0\0" + _ROW[1:],
+            b"\x01C\x01": b"\x01C\x01",
         }
 
         async def request(body: bytes) -> bytes:
@@ -35,10 +36,11 @@ class TestStatusCache(IsolatedAsyncioTestCase):
         stats = await cache.stats()
         assert (stats.used, stats.uptime_seconds, stats.completed_probes) == (1, 70, 1)
         assert (stats.capacity, stats.payload_capacity, stats.payload_used) == (
-            255,
+            2560,
             12288,
             12,
         )
+        assert stats.arena_capacity == 22528
         assert stats.evictions == 2**31 + 2
         assert stats.families.line == 1
         assert stats.families.io == 0
@@ -48,15 +50,15 @@ class TestStatusCache(IsolatedAsyncioTestCase):
         assert row.capture_gap and row.observed_seconds == 65
         assert row.path == Tn4Path(2, 0x44, 3)
         assert row.message.payload == b"\0\x80"
-        responses[b"\x01C"] = responses[b"\x01\0"]
+        responses[b"\x01C\x01"] = responses[b"\x01\0\0"]
         with self.assertRaisesRegex(ProtocolError, "cursor"):
             _ = [r async for r in cache.rows()]
 
     async def test_empty_directory_can_have_no_free_arena_bytes(self) -> None:
         async def request(_body: bytes) -> bytes:
             return bytes.fromhex(
-                "00 ff 00 08000000 46000000 03000000 01000000 01 "
-                "0000 0000 02000080 00000000000000",
+                "00 000a 0000 08000000 46000000 03000000 01000000 01 "
+                "0000 0000 02000080 0058 0000 0000 0000 0000 0000 0000 0000",
             )
 
         stats = await StatusCache(request, request).stats()
@@ -65,8 +67,9 @@ class TestStatusCache(IsolatedAsyncioTestCase):
     async def test_directory_rejects_impossible_totals(self) -> None:
         for response in (
             _DIRECTORY[:20],
-            _DIRECTORY[:20] + bytes(4) + _DIRECTORY[24:],
-            _DIRECTORY[:22] + b"\xff\xff" + _DIRECTORY[24:],
+            _DIRECTORY[:22] + bytes(4) + _DIRECTORY[26:],
+            _DIRECTORY[:24] + b"\xff\xff" + _DIRECTORY[26:],
+            _DIRECTORY[:30] + b"\x00\x20" + _DIRECTORY[32:],
             _DIRECTORY[:-1] + b"\x01",
         ):
 
@@ -77,7 +80,7 @@ class TestStatusCache(IsolatedAsyncioTestCase):
                 await StatusCache(request, request).stats()
 
     def test_channel_metadata_is_not_an_extension_of_the_peer_report(self) -> None:
-        head = _ROW[:10] + b"\x03" + _ROW[11:14]
+        head = _ROW[:11] + b"\x03" + _ROW[12:15]
         wire = bytes.fromhex("01 02 03 01 0100 aa")
         suffix = b"\x06w1\0\0\0\0"
         for mid in (0x1F2, 0x1F3):
@@ -94,7 +97,7 @@ class TestStatusCache(IsolatedAsyncioTestCase):
             head + bytes.fromhex("f301") + wire[:5] + suffix,
             head + bytes.fromhex("d703") + wire + suffix,
             head + bytes.fromhex("f501") + wire + suffix,
-            _ROW[:10] + b"\x08" + _ROW[11:],
+            _ROW[:11] + b"\x08" + _ROW[12:],
         ):
             with self.subTest(bad=bad), self.assertRaises(ProtocolError):
                 StatusCache.decode_delta(bad)
@@ -106,22 +109,22 @@ class TestStatusCache(IsolatedAsyncioTestCase):
             (4, False, True),
             (5, True, True),
         ):
-            row = StatusCache.decode_delta(_ROW[:10] + bytes([flags]) + _ROW[11:])
+            row = StatusCache.decode_delta(_ROW[:11] + bytes([flags]) + _ROW[12:])
             assert isinstance(row, CachedStatus)
             assert row.capture_gap is gap
             assert row.predates_return is before_return
             assert row.message.payload == b"\x00\x80"
 
     def test_validation_keeps_sentinels_and_rejects_requests(self) -> None:
-        head = _ROW[:14]
+        head = _ROW[:15]
         valid = StatusCache.decode_delta(head + bytes.fromhex("7e01 09012affff"))
         assert isinstance(valid, CachedStatus)
         assert valid.message.payload.endswith(b"\xff\xff")
         assert StatusCache.decode_delta(b"\x03") is CacheNotice.RESYNC
         assert StatusCache.decode_delta(
-            bytes.fromhex("04 fe00 00000000"),
-        ) == CacheRemoval(254, 0)
-        for bad in ("04", "04 0000 000000", "04 ff00 00000000", "04 0000 00000000 00"):
+            bytes.fromhex("04 fe01 00000000"),
+        ) == CacheRemoval(510, 0)
+        for bad in ("04", "04 0000 000000", "04 ffff 00000000", "04 0000 00000000 00"):
             with self.assertRaises(ProtocolError):
                 StatusCache.decode_delta(bytes.fromhex(bad))
         for record in ("7f01 01012a", "7e01 09022affff", "7e01 08012a0000", "d703 00"):
@@ -129,7 +132,7 @@ class TestStatusCache(IsolatedAsyncioTestCase):
                 StatusCache.decode_delta(head + bytes.fromhex(record))
 
     def test_line_and_discovery_reports_are_not_commands(self) -> None:
-        head = _ROW[:14]
+        head = _ROW[:15]
         for record in (
             "ff03",
             "ff03 000102",

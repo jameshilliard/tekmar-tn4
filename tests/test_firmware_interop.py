@@ -267,10 +267,11 @@ class FirmwareInteropTests(unittest.IsolatedAsyncioTestCase):
                 assert delta.generation == snapshot.generation + 1
             stats = await manager.status_cache.stats()
             assert stats.reporting
+            assert stats.arena_capacity == 22532
             assert (stats.used, stats.families.snowmelt, stats.payload_used) == (
                 2,
                 2,
-                16,  # two inline snow words in eight-byte records
+                18,  # two inline snow words in nine-byte records
             )
             blocks = await manager.block_cache.stats()
             assert stats.payload_capacity - stats.payload_used == (
@@ -287,7 +288,7 @@ class FirmwareInteropTests(unittest.IsolatedAsyncioTestCase):
                 query = NativeStatusQuery.io(0x23, 5, channel)
                 await manager.read_status(3, query, peer=_THERMOSTAT)
             stats = await manager.status_cache.stats()
-            assert (stats.used, stats.families.io, stats.payload_used) == (1, 1, 23)
+            assert (stats.used, stats.families.io, stats.payload_used) == (1, 1, 22)
             assert stats.evictions == stats.missed_reports == 0
             (row,) = [item async for item in manager.status_cache.rows()]
             assert row.message.message_id == 0x1F3
@@ -346,7 +347,7 @@ class FirmwareInteropTests(unittest.IsolatedAsyncioTestCase):
             routes = [d for d in directory.devices if d.path == path]
             assert len(routes) == 1 and routes[0].ports == {2, 3}
             assert not any(d.path == Tn4Path(2, 0x45, 31) for d in directory.devices)
-            assert (stats.used, stats.payload_used, stats.alias_groups) == (2, 7, 1)
+            assert (stats.used, stats.payload_used, stats.alias_groups) == (2, 21, 1)
             async with manager.watch_block_cache() as updates:
                 initial = await anext(updates)
                 assert isinstance(initial, BlockCacheSnapshot)

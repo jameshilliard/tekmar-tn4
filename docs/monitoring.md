@@ -16,9 +16,10 @@ On a later `PresenceSnapshot`, discard cached controls and samples for each
 path in `retired_paths`. With a `Tn4State`, call `state.forget(path)` for
 each such physical address. Confirmed aliases that still exist do not count
 as removals. The gateway verifies quiet devices with two read-only identity
-requests before retiring them for inactivity. When the presence directory
-itself fills, the oldest peer can be displaced immediately. Retirement
-releases all the peer's blocks and route counters, not its port totals.
+requests before retiring them for inactivity. When only owned routes and
+presence records can free the required space, the gateway can displace the
+oldest other peer immediately. Retirement releases all the peer's blocks
+and route counters, not its port totals.
 A fresh connection starts with an empty retired set; replace previous state
 from the new snapshots.
 
@@ -99,12 +100,13 @@ contains only the most recent report, including any wire extension.
 Type changes, capture gaps and peer returns invalidate metadata for
 subsequent values.
 
-Compare `stats.used` with `stats.capacity` (slots) and `stats.payload_used`
-with `stats.payload_capacity` (bytes, including sample headers). Slots and
-bytes can fill independently. Inventory records, physical counters, block
-payloads and status samples use one arena. Each byte capacity includes
-the same free space: subtract that directory's usage to estimate headroom
-rather than adding the two capacities. A zero-byte ceiling is valid.
+Use `stats.used` for row counts. The directory's `capacity` bounds cursor
+IDs, not the number of records you can expect to retain. Inventory, counters,
+presence, blocks and operating samples share a contiguous SRAM pool.
+The operating directory reports its total size in `stats.arena_capacity`.
+For either directory, `stats.payload_capacity - stats.payload_used` gives
+free bytes at sample time. Record sizes include metadata. Never add the
+two byte capacities; they include the same free space.
 On exhaustion the gateway evicts retained records to admit new ones;
 apply removals to the affected directory and replace it on a new snapshot.
 `stats.families` breaks down occupied slots into snowmelt, I/O, air,

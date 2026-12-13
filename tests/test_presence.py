@@ -25,10 +25,10 @@ from tekmar_tn4 import (
 from tekmar_tn4.management import BridgeMethod
 
 STATS = bytes.fromhex(
-    "00 9b 01 05000000 14000000 02000000 01000000 09000000 01",
+    "00 0004 0100 05000000 14000000 02000000 01000000 09000000 01",
 )
 ROW = bytes.fromhex("01 aa 07 06 0e000000")
-CURSOR = bytes.fromhex("0100")
+CURSOR = bytes.fromhex("010000")
 
 
 class PresenceTests(IsolatedAsyncioTestCase):
@@ -61,6 +61,17 @@ class PresenceTests(IsolatedAsyncioTestCase):
                 self.replies[CURSOR] = invalid
                 await directory.snapshot()
 
+    async def test_wide_directory_uses_little_endian_indexes(self) -> None:
+        self.replies[b""] = STATS[:3] + b"\x01\x01" + STATS[5:]
+        for index in range(257):
+            cursor = b"\x01" + index.to_bytes(2, "little")
+            self.replies[cursor] = (
+                cursor + bytes((1, index % 256, 1 + index // 256, 2)) + bytes(4)
+            )
+        snap = await DeviceDirectory(self.request, self.update).snapshot()
+        assert len(snap.devices) == 257
+        assert snap.devices[-1].path == Tn4Path(1, 0, 2)
+
     async def test_resubscription_keeps_routes_across_failed_resync(self) -> None:
         fail = False
 
@@ -82,7 +93,7 @@ class PresenceTests(IsolatedAsyncioTestCase):
                     assert not first.retired_paths
                     fail = True
                     self.replies[b""] = (
-                        STATS[:3] + (6).to_bytes(4, "little") + STATS[7:]
+                        STATS[:5] + (6).to_bytes(4, "little") + STATS[9:]
                     )
                     self.replies[CURSOR] = CURSOR + ROW[:3] + b"\x02" + ROW[4:]
                     transport.queue_packet(
@@ -120,7 +131,7 @@ class PresenceTests(IsolatedAsyncioTestCase):
                 isinstance(change, PresenceEvent)
                 and change.change is PresenceChange.RETURNED
             )
-            self.replies[b""] = STATS[:3] + (8).to_bytes(4, "little") + STATS[7:]
+            self.replies[b""] = STATS[:5] + (8).to_bytes(4, "little") + STATS[9:]
             snap = await anext(stream)
             assert isinstance(snap, PresenceSnapshot) and snap.stats.generation == 8
         assert self.updates == [b"\x01"]
@@ -144,7 +155,7 @@ class PresenceTests(IsolatedAsyncioTestCase):
                 asyncio.timeout(2),
             ):
                 assert isinstance(await anext(stream), PresenceSnapshot)
-                self.replies[b""] = bytes.fromhex("00 9b 00") + bytes(21)
+                self.replies[b""] = bytes.fromhex("00 0004 0000") + bytes(21)
                 after = await anext(stream)
                 assert isinstance(after, PresenceSnapshot)
                 assert after.stats.generation == 0 and not after.devices

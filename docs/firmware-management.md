@@ -11,11 +11,15 @@ embedded data. The common read-only ROM inspection helper is stored once in
 the early-482 image and loaded into SRAM when needed on any supported target.
 This does not change which flash image is selected for the connected board.
 
-Custom images can occupy up to 96 KiB. Before an upgrade erases anything,
-the installer checks sector 9 (64–96 KiB). It must be erased, or its contents
+The build limit is the LPC2146's 256 KiB of user flash
+([UM10139, section 21.5](https://www.nxp.com/docs/en/user-guide/UM10139.pdf#page=301)).
+Before an upgrade erases anything, the installer checks each additional
+32 KiB sector beyond 64 KiB (sectors 9 through 14) that the image needs.
+Each must be erased, or its contents
 must belong to the installed custom image, with a matching physical-flash
 SHA-256 and an erased tail. An unrelated byte prevents an installation that
-needs that sector, including an explicit rewrite.
+needs that sector, including an explicit rewrite. A shorter replacement can
+also erase the verified tail of the previous image. Other sectors are left alone.
 
 An editable Git checkout has no flash image. To build the release locally,
 initialize the submodule with `git submodule update --init firmware`, install

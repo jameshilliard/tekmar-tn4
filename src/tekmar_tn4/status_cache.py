@@ -22,8 +22,9 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
 
 NORMAL_STATUS_CACHE_METHOD = 0x544BF019
-_STATS = Struct("<BBBIIIIBHHI7B")
-_ROW = Struct("<BBIIBBBBH")
+_STATS = Struct("<BHH4IBHHIH7H")
+_CURSOR = Struct("<BH")
+_ROW = Struct("<BHIIBBBBH")
 _IO_SUFFIX = Struct("<B6s")
 _CAPTURE_GAP = 1
 _IO_METADATA = 2
@@ -32,7 +33,7 @@ _ROW_TAG = 1
 _RESYNC = b"\x03"
 _MAX_NODE = 31
 _MAX_PAYLOAD = 63
-_MAX_SLOT = 254
+_MAX_SLOT = 0xFFFE
 _PAIR_BYTES = 5
 _MASTER_LOOP_SLOTS = 8
 _REPORT_IDS = frozenset(k.reply_id for k in StatusRequest) | {
@@ -87,6 +88,7 @@ class StatusCacheStats:
     payload_capacity: int
     payload_used: int
     evictions: int
+    arena_capacity: int
     families: StatusFamilyCounts
 
 
@@ -185,9 +187,21 @@ class StatusCache(SlotDirectory[CachedStatus, StatusCacheStats, StatusSnapshot])
         if len(body) != _STATS.size:
             msg = "invalid operating status directory size"
             raise ProtocolError(msg)
-        tag, cap, used, gen, now, missed, probes, on, pool, size, evictions, *counts = (
-            _STATS.unpack(body)
-        )
+        (
+            tag,
+            cap,
+            used,
+            gen,
+            now,
+            missed,
+            probes,
+            on,
+            pool,
+            size,
+            evictions,
+            arena,
+            *counts,
+        ) = _STATS.unpack(body)
         if (
             tag
             or not cap
@@ -195,6 +209,8 @@ class StatusCache(SlotDirectory[CachedStatus, StatusCacheStats, StatusSnapshot])
             or on not in (0, 1)
             or (used > 0 and not size)
             or size > pool
+            or pool > arena
+            or not arena
             or sum(counts) != used
         ):
             msg = "invalid operating status directory"
@@ -210,13 +226,14 @@ class StatusCache(SlotDirectory[CachedStatus, StatusCacheStats, StatusSnapshot])
             pool,
             size,
             evictions,
+            arena,
             StatusFamilyCounts(*counts),
         )
 
     async def rows(self) -> AsyncIterator[CachedStatus]:
         cursor = 0
         while True:
-            request = bytes((_ROW_TAG, cursor))
+            request = _CURSOR.pack(_ROW_TAG, cursor)
             body = await self._request(request)
             if not body.startswith(request):
                 msg = "operating status reply did not echo the cursor"

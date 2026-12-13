@@ -18,7 +18,8 @@ if TYPE_CHECKING:
     from .session import ReportSubscription
 
 NORMAL_PRESENCE_METHOD = 0x544BF018
-_STATS = Struct("<3B5IB")
+_STATS = Struct("<BHH5IB")
+_CURSOR = Struct("<BH")
 _ROW = Struct("<BBBBI")
 _EVENT = Struct("<BII")
 _SECONDS_MASK = 0xFFFFFFFF
@@ -125,7 +126,7 @@ class DeviceDirectory:
             start = await self.stats()
             rows = []
             for index in range(start.used):
-                cursor = bytes((1, index))
+                cursor = _CURSOR.pack(1, index)
                 body = await self._request(cursor)
                 if not body.startswith(cursor):
                     msg = "presence row did not echo its cursor"
