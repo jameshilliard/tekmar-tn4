@@ -13,6 +13,7 @@ from tekmar_tn4 import (
     BridgeManagement,
     CachedBlock,
     CacheNotice,
+    CacheRemoval,
     NullTransport,
     ProtocolError,
     ReportSubscription,
@@ -190,6 +191,97 @@ class TestBlockCache(IsolatedAsyncioTestCase):
                 after = await anext(stream)
                 assert isinstance(after, BlockCacheSnapshot) and after.generation == 9
                 assert not after.rows and self.updates == [b"\x01"]
+
+    async def test_two_subscribers_track_reused_slots_without_rescanning(self) -> None:
+        transport = NullTransport()
+        walks = 0
+
+        async def request(query: bytes) -> bytes:
+            nonlocal walks
+            if query == bytes.fromhex("010000"):
+                walks += 1
+                if walks == 2:
+                    # The second walk is reading the old occupant when it is evicted.
+                    publish(bytes.fromhex("04 2a00 09000000"))
+                    publish(bytes.fromhex("01 2a00 0a000000 02 aa 0d 1400 02 ff00"))
+                    await anext(fence)
+                    await anext(fence)
+                    self.responses[b""] = (
+                        DIRECTORY[:5] + (10).to_bytes(4, "little") + DIRECTORY[9:]
+                    )
+            return await self.request(query)
+
+        def publish(extra: bytes) -> None:
+            transport.queue_packet(
+                TrpcPacket(
+                    TrpcService.REPORT,
+                    BridgeMethod.NORMAL_BLOCK_CACHE,
+                    extra=extra,
+                ).to_packet(),
+            )
+
+        async with TekmarTn4Client(transport) as client, asyncio.timeout(5):
+            manager = BridgeManagement(client)
+            manager.block_cache = BlockCache(request, self.update)
+            async with (
+                manager.watch_block_cache() as first,
+                manager.watch_block_cache() as second,
+                client.session.reports() as fence,
+            ):
+                original = await anext(first)
+                assert isinstance(original, BlockCacheSnapshot)
+                assert original.rows[0].path.node == 12
+                other = await anext(second)
+                assert isinstance(other, BlockCacheSnapshot)
+                assert other.generation == 10 and other.rows[0].path.node == 13
+                assert await anext(first) == CacheRemoval(42, 9)
+                assert await anext(first) == other.rows[0]
+                for gen in range(11, 211, 2):
+                    publish(b"\x04\x2a\x00" + gen.to_bytes(4, "little"))
+                    publish(ROW[:3] + (gen + 1).to_bytes(4, "little") + ROW[7:])
+                    for stream in (first, second):
+                        assert await anext(stream) == CacheRemoval(42, gen)
+                        assert (await anext(stream)).generation == gen + 1
+        assert walks == 2
+
+    async def test_large_snapshot_absorbs_more_deltas_than_queue_capacity(self) -> None:
+        queue: asyncio.Queue[
+            tuple[TrpcPacket, TrpcCommand | None] | BaseException | None
+        ] = asyncio.Queue(DEFAULT_REPORT_BACKLOG)
+        count = 1024
+        gen = 8
+        stats = b"\0" + count.to_bytes(2, "little") * 2
+
+        async def request(cursor: bytes) -> bytes:
+            nonlocal gen
+            if not cursor:
+                return stats + gen.to_bytes(4, "little") + DIRECTORY[9:]
+            slot = int.from_bytes(cursor[1:], "little")
+            if slot == count:
+                return cursor
+            retired = slot.to_bytes(2, "little")
+            generation = gen.to_bytes(4, "little")
+            for tag in (4, 1):
+                gen += 1
+                extra = bytes([tag]) + retired + gen.to_bytes(4, "little")
+                if tag == 1:
+                    extra += ROW[7:-1] + b"\0"
+                packet = TrpcPacket(
+                    TrpcService.REPORT,
+                    BridgeMethod.NORMAL_BLOCK_CACHE,
+                    extra=extra,
+                )
+                queue.put_nowait((packet, None))
+            return cursor + retired + generation + ROW[7:]
+
+        cache = BlockCache(request, self.update)
+        reports = ReportSubscription(queue, lambda: None)
+        async with aclosing(cache.follow(reports)) as updates, asyncio.timeout(3):
+            observed = await anext(updates)
+            assert isinstance(observed, BlockCacheSnapshot)
+            assert observed.generation == 8 + 2 * count
+            assert len(observed.rows) == count
+            assert all(row.payload[-1] == 0 for row in observed.rows)
 
     async def test_watch_replaces_a_snapshot_after_timeout_and_subscriber_overflow(
         self,

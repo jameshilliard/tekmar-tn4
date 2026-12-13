@@ -3,7 +3,7 @@
 from ._bridge_diagnostics import ErrorReason, ErrorSource
 from ._capture import GatewayTraceGap
 from ._firmware_info import FirmwareInfo, FirmwareTarget
-from ._slot_directory import CacheNotice
+from ._slot_directory import CacheNotice, CacheRemoval
 from ._wire import GatewayEndpoint
 from .alert_inputs import ALERT_INPUT_METHOD, AlertInput, AlertInputReading
 from .block_cache import (
@@ -532,6 +532,7 @@ __all__ = [
     "BroadcastIssue",
     "BroadcastResult",
     "CacheNotice",
+    "CacheRemoval",
     "CachedBlock",
     "CachedStatus",
     "CaptureGap",

@@ -40,19 +40,24 @@ A client connecting to an already running gateway can start from its cache
 and follow changes without polling the field bus:
 
 ```python
-from tekmar_tn4 import BlockCacheSnapshot, BridgeManagement
+from tekmar_tn4 import BlockCacheSnapshot, BridgeManagement, CacheRemoval
 
 async with BridgeManagement(client).watch_block_cache() as updates:
     async for update in updates:
         if isinstance(update, BlockCacheSnapshot):
-            blocks = {(r.path, r.slots.header.key): r for r in update.rows}
+            blocks = {r.slot: r for r in update.rows}
+        elif isinstance(update, CacheRemoval):
+            blocks.pop(update.slot, None)
         else:
-            blocks[update.path, update.slots.header.key] = update
+            blocks[update.slot] = update
 ```
 
 Both directory watchers check the MCU generation after 60 seconds without a
 report so even a lost **last** delta is repaired. A matching generation
-requires no row walk. A gap, retired slot, UART read timeout or subscriber
+requires no row walk. A `CacheRemoval` retires one slot, not the peer.
+Slots can be reused immediately for a different path, block or selector.
+Drop the old row from secondary indexes as well. A generation gap, bulk
+invalidation, UART read timeout or subscriber
 overflow triggers a replacement snapshot; a disabled subscription is restored.
 These are gateway-local operations, not field-bus polls or retries of device
 writes. A closed transport still requires reconnecting. Closing the iterator does not
@@ -68,12 +73,14 @@ On a custom gateway advertising `BridgeFeature.NORMAL_STATUS_CACHE`, await
 last-observed values without transmitting on tN4. To subscribe:
 
 ```python
-from tekmar_tn4 import StatusSnapshot
+from tekmar_tn4 import CacheRemoval, StatusSnapshot
 
 async with manager.watch_status_cache() as updates:
     async for update in updates:
         if isinstance(update, StatusSnapshot):
             by_slot = {row.slot: row for row in update.rows}
+        elif isinstance(update, CacheRemoval):
+            by_slot.pop(update.slot, None)
         else:
             by_slot[update.slot] = update
 ```
@@ -96,7 +103,7 @@ payloads and status samples use one arena. Each byte capacity includes
 the same free space: subtract that directory's usage to estimate headroom
 rather than adding the two capacities. A zero-byte ceiling is valid.
 On exhaustion the gateway evicts retained records to admit new ones;
-subscribe to resync notices and replace stale snapshots.
+apply removals to the affected directory and replace it on a new snapshot.
 `stats.families` breaks down occupied slots into snowmelt, I/O, air,
 demand, plant, line and other reports. `stats.evictions` counts reclaimed
 slots, while `stats.missed_reports` counts incoming samples that did not

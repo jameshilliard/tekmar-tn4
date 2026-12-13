@@ -2,7 +2,14 @@
 
 from unittest import IsolatedAsyncioTestCase
 
-from tekmar_tn4 import CachedStatus, CacheNotice, ProtocolError, StatusCache, Tn4Path
+from tekmar_tn4 import (
+    CachedStatus,
+    CacheNotice,
+    CacheRemoval,
+    ProtocolError,
+    StatusCache,
+    Tn4Path,
+)
 
 _DIRECTORY = bytes.fromhex(
     "00 ff 01 08000000 46000000 03000000 01000000 01 0030 0c00 02000080 00000000000100",
@@ -98,6 +105,12 @@ class TestStatusCache(IsolatedAsyncioTestCase):
         assert isinstance(valid, CachedStatus)
         assert valid.message.payload.endswith(b"\xff\xff")
         assert StatusCache.decode_delta(b"\x03") is CacheNotice.RESYNC
+        assert StatusCache.decode_delta(
+            bytes.fromhex("04 fe00 00000000"),
+        ) == CacheRemoval(254, 0)
+        for bad in ("04", "04 0000 000000", "04 ff00 00000000", "04 0000 00000000 00"):
+            with self.assertRaises(ProtocolError):
+                StatusCache.decode_delta(bytes.fromhex(bad))
         for record in ("7f01 01012a", "7e01 09022affff", "7e01 08012a0000", "d703 00"):
             with self.subTest(record=record), self.assertRaises(ProtocolError):
                 StatusCache.decode_delta(head + bytes.fromhex(record))

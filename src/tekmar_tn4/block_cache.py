@@ -7,7 +7,7 @@ from enum import IntEnum
 from struct import Struct
 from typing import TYPE_CHECKING
 
-from ._slot_directory import CacheNotice, SlotDirectory
+from ._slot_directory import CacheNotice, CacheRemoval, SlotDirectory
 from .constants import TN4_PORTS
 from .devices.state import Tn4Path
 from .exceptions import ProtocolError
@@ -234,9 +234,11 @@ class BlockCache(SlotDirectory[CachedBlock, BlockCacheStats, BlockCacheSnapshot]
             raise ProtocolError(msg)
 
     @staticmethod
-    def decode_delta(body: bytes) -> CachedBlock | CacheNotice:
+    def decode_delta(body: bytes) -> CachedBlock | CacheRemoval | CacheNotice:
         """Decode a NormalBlockCache tRPC Report, preserving unknown block bytes."""
-        return CacheNotice.RESYNC if body == bytes([_Kind.RESYNC]) else _row(body)
+        if body == bytes([_Kind.RESYNC]):
+            return CacheNotice.RESYNC
+        return CacheRemoval.decode(body, _MAX_CURSOR - 1) or _row(body)
 
     @staticmethod
     def _snapshot_result(

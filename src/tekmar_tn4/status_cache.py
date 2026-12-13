@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from struct import Struct
 from typing import TYPE_CHECKING
 
-from ._slot_directory import CacheNotice, SlotDirectory
+from ._slot_directory import CacheNotice, CacheRemoval, SlotDirectory
 from .constants import TN4_PORTS
 from .devices.state import Tn4Path
 from .exceptions import ProtocolError
@@ -234,8 +234,10 @@ class StatusCache(SlotDirectory[CachedStatus, StatusCacheStats, StatusSnapshot])
             raise ProtocolError(msg)
 
     @staticmethod
-    def decode_delta(body: bytes) -> CachedStatus | CacheNotice:
-        return CacheNotice.RESYNC if body == _RESYNC else _row(body)
+    def decode_delta(body: bytes) -> CachedStatus | CacheRemoval | CacheNotice:
+        if body == _RESYNC:
+            return CacheNotice.RESYNC
+        return CacheRemoval.decode(body, _MAX_SLOT) or _row(body)
 
     @staticmethod
     def _snapshot_result(

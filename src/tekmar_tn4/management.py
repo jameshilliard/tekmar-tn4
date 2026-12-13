@@ -80,6 +80,7 @@ if TYPE_CHECKING:
     from struct import Struct
 
     from ._bridge_diagnostics import ErrorReason
+    from ._slot_directory import CacheRemoval
     from .block_cache import BlockCacheSnapshot, CachedBlock
     from .client import TekmarTn4Client
     from .devices.identity import DeviceIdentity
@@ -614,7 +615,7 @@ class BridgeManagement(_Management):
     @asynccontextmanager
     async def watch_block_cache(
         self,
-    ) -> AsyncIterator[AsyncIterator[BlockCacheSnapshot | CachedBlock]]:
+    ) -> AsyncIterator[AsyncIterator[BlockCacheSnapshot | CachedBlock | CacheRemoval]]:
         """Follow a snapshot and ordered changes without polling tN4."""
         async with watch_directory(
             self._session,
@@ -626,7 +627,7 @@ class BridgeManagement(_Management):
     @asynccontextmanager
     async def watch_status_cache(
         self,
-    ) -> AsyncIterator[AsyncIterator[StatusSnapshot | CachedStatus]]:
+    ) -> AsyncIterator[AsyncIterator[StatusSnapshot | CachedStatus | CacheRemoval]]:
         """Subscribe to MCU operating samples, without initiating a tN4 query."""
         async with watch_directory(
             self._session,
