@@ -198,14 +198,12 @@ class ErrorReportingTests(unittest.IsolatedAsyncioTestCase):
                 (caps, management(1, 4, bytes.fromhex("0800050f"))),
                 (management(2, 0, b"\x01\x01"), management(2, 3, b"\x01\x01")),
                 (management(9, 0, b"\0"), management(9, 3, b"\0")),
-                (caps, management(1, 4, bytes.fromhex("0801050f"))),
-                (management(12, 1), management(12, 4, b"\0")),
-                (management(12, 0, b"\x02"), management(12, 3, b"\x02")),
+                (caps, management(1, 4, bytes.fromhex("0801050f0040"))),
+                (management(12, 0, b"\x82"), management(12, 3, b"\x82")),
                 (
                     serialize(Packet(1, b"\0\x01" + bytes(4) + body)),
-                    frame + report + result,
+                    frame + management(12, 3, b"\x84") + report + result,
                 ),
-                (management(12, 0, b"\0"), management(12, 3, b"\0")),
                 (management(2, 0, bytes(2)), management(2, 3, bytes(2))),
             ):
                 assert await reader.readexactly(len(request)) == request
@@ -230,7 +228,7 @@ class ErrorReportingTests(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         caps = management(1, 1)
-        reply = management(1, 4, bytes.fromhex("0801050f"))
+        reply = management(1, 4, bytes.fromhex("0801050f0040"))
 
         async def app(
             reader: asyncio.StreamReader,
@@ -245,16 +243,17 @@ class ErrorReportingTests(unittest.IsolatedAsyncioTestCase):
             writer.write(reply)
             for req, response in (
                 (caps, reply),
-                (management(12, 1), management(12, 4, b"\x01")),
                 (
-                    management(12, 0, b"\x20"),
-                    management(12, 3, b"\x20")
+                    management(12, 0, b"\xa0"),
+                    management(12, 3, b"\x81")
+                    + management(12, 3, b"\xa0")
+                    + management(12, 2, bytes.fromhex(_CRC))
                     + management(12, 2, bytes.fromhex(_BREAK)),
                 ),
-                (management(12, 0, b"\x01"), management(12, 3, b"\x01")),
             ):
                 assert await reader.readexactly(len(req)) == req
                 writer.write(response)
+            assert not await reader.read()
 
         async with listen(app) as endpoint, asyncio.timeout(3):
             args = build_parser().parse_args(

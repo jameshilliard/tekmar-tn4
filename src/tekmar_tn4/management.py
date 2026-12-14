@@ -53,6 +53,7 @@ from .normal_trace import (
 )
 from .presence import NORMAL_PRESENCE_METHOD, DeviceDirectory
 from .protocol.bridge import (
+    ADD_SUBSCRIPTION,
     CLIENT_PRESENCE_METHOD,
     ENTER_UPDATE_METHOD,
     MODE_METHOD,
@@ -210,6 +211,7 @@ class BridgeFeature(IntFlag):
     NORMAL_STATUS_CACHE = 1 << 19
     CLIENT_PRESENCE = 1 << 20
     UPDATE_SESSION = 1 << 21
+    ADDITIVE_SUBSCRIPTIONS = 1 << 22
 
 
 class BridgeMethod(IntEnum):
@@ -408,6 +410,15 @@ class _Management:
 
     def __init__(self, client: TekmarTn4Client) -> None:
         self._session = client.session
+        self._shared = client.shared_gateway
+
+    def _subscription(self, caps: BridgeCapabilities, mask: int) -> int:
+        if not self._shared:
+            return mask
+        if not caps.features & BridgeFeature.ADDITIVE_SUBSCRIPTIONS:
+            msg = "shared monitoring requires additive gateway subscriptions"
+            raise ProtocolError(msg)
+        return mask | ADD_SUBSCRIPTION
 
     async def _exchange(
         self,
@@ -466,6 +477,7 @@ class ErrorReporting(_Management):
     async def _command(self, service: TrpcService, data: bytes = b"") -> bytes:
         reply = await self._exchange(
             _ExtensionCommand(service, BridgeMethod.ERROR_REPORTING, payload=data),
+            prefix=data if service is TrpcService.UPDATE else b"",
         )
         if reply.method_id != BridgeMethod.ERROR_REPORTING:
             msg = "error reporting method was not acknowledged"
@@ -524,7 +536,7 @@ class ErrorReporting(_Management):
         self,
         sources: Iterable[ErrorSource] | None = None,
     ) -> AsyncIterator[ErrorReports]:
-        """Watch changed totals. Restore the previous selection on this connection."""
+        """Watch selected totals; restore the previous mask only on exclusive links."""
         mask = source_mask(ALL_SOURCES if sources is None else sources)
         if not mask:
             msg = "select at least one error source"
@@ -536,10 +548,14 @@ class ErrorReporting(_Management):
             supported = source_mask(caps.error_sources)
             if sources is None:
                 mask = supported
-                reports.select(mask)
             elif mask & ~supported:
                 msg = "error source does not exist on this gateway"
                 raise ValueError(msg)
+            reports.select(mask, additive=self._shared)
+            if self._shared:
+                await self._set_mask(self._subscription(caps, mask))
+                yield reports
+                return
             previous = await self._mask()
 
             async def restore() -> None:
@@ -1461,6 +1477,7 @@ class BridgeManagement(_Management):
                 BridgeMethod.NORMAL_TRACE,
                 payload=data,
             ),
+            prefix=data,
         )
         if reply.method_id != BridgeMethod.NORMAL_TRACE or reply.extra != data:
             msg = "Normal trace mask was not acknowledged"
@@ -1570,6 +1587,8 @@ class BridgeManagement(_Management):
         trace: NormalTrace | NormalPeerCapture,
         mask: int | None,
     ) -> AsyncIterator[None]:
+        if self._shared and isinstance(trace, NormalTrace):
+            trace.port_mask = mask
         with self._session.connection_scope(), self._session.trace_packets(trace):
             required = BridgeFeature.NORMAL_TRACE
             if isinstance(trace, NormalPeerCapture):
@@ -1578,32 +1597,34 @@ class BridgeManagement(_Management):
             supported = self._trace_mask(caps.field_ports)
             if mask is None:
                 mask = supported
-                if isinstance(trace, NormalPeerCapture):
-                    trace.start_at(mask, self._trace_ack(mask))
             elif mask & ~supported:
                 msg = "trace port does not exist on this gateway"
                 raise ValueError(msg)
+            request = self._subscription(caps, mask)
+            if isinstance(trace, NormalPeerCapture):
+                trace.start_at(mask, self._trace_ack(request))
             before = await self._trace_state()
 
-            async def restore() -> None:
+            async def finish() -> None:
                 if self._session.is_open and self._session.reader_error is None:
-                    if isinstance(trace, NormalPeerCapture):
-                        trace.stop_at(self._trace_ack(before.port_mask))
-                    await self._set_trace_mask(before.port_mask)
+                    if not self._shared:
+                        if isinstance(trace, NormalPeerCapture):
+                            trace.stop_at(self._trace_ack(before.port_mask))
+                        await self._set_trace_mask(before.port_mask)
                     after = await self._trace_state()
                     trace.gateway_drops = self._drop_delta(before, after)
 
             try:
-                await self._set_trace_mask(mask)
+                await self._set_trace_mask(request)
                 yield
             except BaseException as err:
                 try:
-                    await restore()
+                    await finish()
                 except (OSError, TimeoutError, TekmarError) as cleanup:
-                    err.add_note(f"Could not restore Normal trace: {cleanup!r}")
+                    err.add_note(f"Could not finish Normal trace: {cleanup!r}")
                 raise
             else:
-                await restore()
+                await finish()
 
     async def enter_update_mode(self) -> None:
         """Request ROM ISP once. The caller must still verify the ROM part ID."""

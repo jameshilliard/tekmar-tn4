@@ -1726,6 +1726,29 @@ class ControllerTest(unittest.IsolatedAsyncioTestCase):
             assert seen == [refreshed]
         transport.assert_complete()
 
+    async def test_shared_gateway_never_disables_another_controllers_reports(
+        self,
+    ) -> None:
+        enabled = update_step(TrpcMethod.REPORTING_STATE, state=1)
+        transport = TraceReplayTransport(
+            [*discovery_steps(), *runtime_steps(), enabled] * 2,
+        )
+        client = TekmarTn4Client(transport, shared_gateway=True)
+        controller = TekmarTn4Controller(client, reconnect_interval=0)
+        seen: asyncio.Queue[AvailableInfo] = asyncio.Queue()
+        controller.add_listener(seen.put_nowait)
+        async with controller, asyncio.timeout(2):
+            assert (await seen.get()).gateway.reporting_enabled
+            with self.assertRaisesRegex(ValueError, "shared"):
+                await controller.rediscover(pause_reporting=True)
+            with self.assertRaisesRegex(ValueError, "shared"):
+                await client.discover(manage_reporting=True)
+            transport.queue_message(
+                update_response(TrpcMethod.REPORTING_STATE, state=0),
+            )
+            assert (await seen.get()).gateway.reporting_enabled
+        transport.assert_complete()
+
     async def test_reporting_loss_invalidates_state_and_reseeds(self) -> None:
         method = TrpcMethod.REPORTING_STATE
         for live in (False, True):

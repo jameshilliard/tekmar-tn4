@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, call
 
-from tekmar_tn4 import ProtocolError, UpdateInProgressError
+from tekmar_tn4 import ConnectionClosedError, ProtocolError, UpdateInProgressError
 from tekmar_tn4._isp_io import PART, command, read_memory, rom_ready, write_ram
 from tekmar_tn4._wire import Wire
 
@@ -31,8 +31,16 @@ class EchoTests(IsolatedAsyncioTestCase):
     async def test_active_application_needs_no_rom_probe(self) -> None:
         wire = AsyncMock(spec=Wire)
         wire.reader = asyncio.StreamReader()
-        wire.reader.feed_data(b"tail\x35\xca")
+        wire.reader.feed_data(b"tail\x35\xca\x00\x06\x06\x35")
         self.assertFalse(await rom_ready(wire))
+        wire.write.assert_not_awaited()
+
+    async def test_partial_application_reply_never_invites_a_probe(self) -> None:
+        wire = AsyncMock(spec=Wire)
+        wire.reader = asyncio.StreamReader()
+        wire.reader.feed_data(b"tail\x35\xca")
+        with self.assertRaises(ConnectionClosedError):
+            await rom_ready(wire)
         wire.write.assert_not_awaited()
 
     async def test_idle_synchronized_session_requires_echo(self) -> None:

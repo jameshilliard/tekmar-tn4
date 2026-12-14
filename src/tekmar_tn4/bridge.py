@@ -57,6 +57,7 @@ if TYPE_CHECKING:
 
 _BAUD_PROBE_INTERVAL = 0.2
 _BAUD_PROBE_RETRIES = 5
+_BUSY_RETRY_INTERVAL = 0.025
 _RAW_EXTENSIONS = 1
 _MANUAL_HANDOFF = bytes([TrpcService.UPDATE]) + BridgeMethod.ENTER_UPDATE.to_bytes(
     4,
@@ -68,10 +69,12 @@ def _normal_client(
     transport: PacketTransport,
     *,
     can_reconnect: bool,
+    shared: bool,
 ) -> TekmarTn4Client:
     return TekmarTn4Client(
         transport,
         can_reconnect=can_reconnect,
+        shared_gateway=shared,
         reports_configured_mode=True,
         readback_methods=frozenset(
             {
@@ -180,6 +183,7 @@ class BridgeClient:
             self._observer(packet, outbound, self._parser.literal_header)
 
     async def _write_packet(self, packet: Packet) -> None:
+        self._check_ownership()
         if packet.type == TYPE_TRPC and packet.data == _MANUAL_HANDOFF:
             self._manual_isp = True
         self._observe(packet, outbound=True)
@@ -212,9 +216,7 @@ class BridgeClient:
             await self._write_packet(request)
             while True:
                 packet = await self._next_packet()
-                if self._wire.paused:
-                    msg = "another client acquired the firmware update"
-                    raise UpdateInProgressError(msg)
+                self._check_ownership()
                 if packet.type != TYPE_TRPC:
                     if consume and packet.type == TYPE_TN4:
                         consume(packet)
@@ -242,11 +244,40 @@ class BridgeClient:
                         BridgeMethod.ENTER_UPDATE,
                     }:
                         # Busy explicitly rejects the transition before it takes effect.
-                        await asyncio.sleep(0.025)
+                        if method is BridgeMethod.ENTER_UPDATE:
+                            await self._listen_for_grant(_BUSY_RETRY_INTERVAL)
+                        else:
+                            await asyncio.sleep(_BUSY_RETRY_INTERVAL)
                         await self._write_packet(request)
                         continue
                     msg = f"bridge management rejection: {payload[4:].hex()}"
                     raise ProtocolError(msg)
+
+    def _check_ownership(self) -> None:
+        if self._wire.paused:
+            msg = "another client acquired the firmware update"
+            raise UpdateInProgressError(msg)
+
+    async def _listen_for_grant(self, delay: float) -> None:
+        """Drain queued replies before sending. Never retry over a partial grant."""
+        self._check_ownership()
+        while True:
+            timer = asyncio.timeout(delay)
+            try:
+                async with timer:
+                    while True:
+                        await self._next_packet()
+                        self._check_ownership()
+            except TimeoutError:
+                if not timer.expired():
+                    raise
+            if not self._parser.in_frame:
+                return
+            # Finish the split frame under the transaction deadline, then
+            # drain any other packets that came in with the rest of it.
+            await self._next_packet()
+            self._check_ownership()
+            delay = 0
 
     async def _probe_capabilities(self) -> bytes:
         # The first probe can be lost at the old speed and the next can
@@ -308,6 +339,7 @@ class BridgeClient:
         request = UpdateSession(UpdatePhase.ACQUIRE, owner).encode()
         busy = UpdateSession(UpdatePhase.BUSY, owner).encode()
         async with self._transaction(), asyncio.timeout(5):
+            await self._listen_for_grant(0)
             self._updater = owner
             while True:
                 result = await self._call(
@@ -320,7 +352,7 @@ class BridgeClient:
                 if result != busy:
                     msg = "invalid update grant"
                     raise ProtocolError(msg)
-                await asyncio.sleep(0.025)
+                await self._listen_for_grant(_BUSY_RETRY_INTERVAL)
 
     async def complete_update(self, owner: int) -> None:
         """Relay completion after verifying the booted build."""
@@ -410,7 +442,11 @@ class BridgeClient:
     ) -> AsyncIterator[TekmarTn4Client]:
         """Borrow the current physical connection for tRPC; it cannot be reopened."""
         async with self._normal_transport(select_mode=select_mode) as transport:
-            client = _normal_client(transport, can_reconnect=False)
+            client = _normal_client(
+                transport,
+                can_reconnect=False,
+                shared=self._wire.shared,
+            )
             client.session.clients = self._presence(role)
             async with client:
                 yield client
@@ -440,7 +476,11 @@ class BridgeClient:
                     client.session.clients = bridge._presence(role)
                     yield transport
 
-        client = _normal_client(_EndpointTransport(connect), can_reconnect=True)
+        client = _normal_client(
+            _EndpointTransport(connect),
+            can_reconnect=True,
+            shared=endpoint.port is not None,
+        )
         return client
 
     @asynccontextmanager
@@ -492,6 +532,7 @@ class BridgeClient:
 
         return TekmarTn4Client(
             _SessionTransport(receive_control, self._write_packet, self._wire),
+            shared_gateway=self._wire.shared,
             can_reconnect=False,
         )
 

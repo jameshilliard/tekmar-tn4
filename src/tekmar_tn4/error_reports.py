@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Self
 
 from ._bridge_diagnostics import ERROR_COUNTER, ErrorReason, ErrorSource
 from .exceptions import ProtocolError
+from .protocol.bridge import ADD_SUBSCRIPTION
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -49,6 +50,7 @@ class ErrorReports:
 
     def __init__(self, mask: int) -> None:
         self._mask = mask
+        self._request = mask
         self._enabled = False
         self._done = False
         self._failure: BaseException | None = None
@@ -57,12 +59,16 @@ class ErrorReports:
 
     def acknowledge(self, body: bytes) -> None:
         # The mask reply fences off queued reports from a previous selection.
-        self._enabled = body == bytes([self._mask])
+        if body == bytes([self._request]):
+            self._enabled = True
+        elif len(body) == 1 and not body[0] & ADD_SUBSCRIPTION:
+            self._enabled &= body[0] & self._mask == self._mask
 
-    def select(self, mask: int) -> None:
+    def select(self, mask: int, *, additive: bool = False) -> None:
         """Wait for the acknowledgement of this gateway's selected sources."""
         self._enabled = False
         self._mask = mask
+        self._request = mask | ADD_SUBSCRIPTION if additive else mask
 
     def record(self, body: bytes) -> None:
         if not self._enabled or self._done:

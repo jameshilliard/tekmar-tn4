@@ -783,9 +783,15 @@ async def run(
     *,
     client_factory: ClientFactory | None = None,
     normal_client: TekmarTn4Client | None = None,
+    endpoint: GatewayEndpoint | None = None,
     stdout: TextIO = sys.stdout,
 ) -> int:
     """Run a parsed command, optionally borrowing a Normal session and its trace."""
+    if endpoint is not None and (
+        normal_client is not None or client_factory is not None or args.vendor
+    ):
+        msg = "an existing endpoint requires a standalone custom gateway operation"
+        raise CliError(msg)
     if normal_client is not None and (
         client_factory is not None or not supports_normal_session(args)
     ):
@@ -821,7 +827,7 @@ async def run(
                 stdout.write(f"{block:#04x} {block.name.lower()}: {', '.join(names)}\n")
         return 0
     if not args.vendor:
-        return await _native(args, stdout, normal_client)
+        return await _native(args, stdout, normal_client, endpoint)
     if (
         hasattr(args, "block_timeout")
         or hasattr(args, "line_status")
@@ -962,12 +968,16 @@ async def _manage_firmware(
 async def _command_link(
     args: argparse.Namespace,
     client: TekmarTn4Client | None,
+    endpoint: GatewayEndpoint | None,
 ) -> AsyncIterator[_CommandLink]:
     if client is not None:
         with client.session.connection_scope():
             yield client
         return
-    async with open_gateway(_endpoint(args), auto_update=args.auto_update) as bridge:
+    async with open_gateway(
+        endpoint or _endpoint(args),
+        auto_update=args.auto_update,
+    ) as bridge:
         if not isinstance(bridge, BridgeClient):
             msg = "expected native firmware"
             raise CliError(msg)
@@ -1008,6 +1018,7 @@ async def _native(
     args: argparse.Namespace,
     stdout: TextIO,
     client: TekmarTn4Client | None,
+    endpoint: GatewayEndpoint | None,
 ) -> int:
     def emit(value: object) -> None:
         stdout.write((json.dumps(value) if args.json else str(value)) + "\n")
@@ -1015,12 +1026,12 @@ async def _native(
             stdout.flush()
 
     if handler := _NATIVE_SENDS.get(args.command):
-        return await handler(args, emit, client)
+        return await handler(args, emit, client, endpoint)
     _validate_native_args(args)
     if args.command in {"install", "update", "backup-firmware"}:
-        emit(await _manage_firmware(args, _endpoint(args)))
+        emit(await _manage_firmware(args, endpoint or _endpoint(args)))
         return 0
-    async with _command_link(args, client) as bridge:
+    async with _command_link(args, client, endpoint) as bridge:
         if args.command in GATEWAY_COMMANDS:
             if (
                 response := await run_gateway_command(args, _controls(bridge))
@@ -1191,6 +1202,7 @@ async def _broadcast(
     args: argparse.Namespace,
     emit: Callable[[object], None],
     client: TekmarTn4Client | None,
+    endpoint: GatewayEndpoint | None,
 ) -> int:
     announcement, description = prepare_broadcast(args)
     if not args.raw and (args.source_subnet or args.source_node):
@@ -1203,7 +1215,7 @@ async def _broadcast(
         emit({"preview": description})
         return 0
     async with (
-        _command_link(args, client) as bridge,
+        _command_link(args, client, endpoint) as bridge,
         _addressed_session(bridge, args) as stream,
     ):
         return await send_broadcast(stream, announcement, args.timeout, emit)
@@ -1213,6 +1225,7 @@ async def _stage_command(
     args: argparse.Namespace,
     emit: Callable[[object], None],
     client: TekmarTn4Client | None,
+    endpoint: GatewayEndpoint | None,
 ) -> int:
     command, selection = stage_from_args(args)
     if not isfinite(args.timeout) or args.timeout <= 0:
@@ -1222,7 +1235,7 @@ async def _stage_command(
         emit({"preview": stage_preview(args.port, command, selection)})
         return 0
     async with (
-        _command_link(args, client) as bridge,
+        _command_link(args, client, endpoint) as bridge,
         _normal_client(bridge) as normal,
     ):
         return await send_stage(

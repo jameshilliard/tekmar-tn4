@@ -105,7 +105,9 @@ frames and tRPC packets are not peer updates. A `GatewayTraceGap` gives
 the affected ports and the total number of lost gateway records; an ordinary
 `CaptureGap` indicates host backlog. Feed gaps to `Tn4State.observe()`
 as well as frames: an address or a group master could have changed.
-The trace mask is restored on exit, including cancellation. Older firmware
+Direct serial captures restore the trace mask on exit, including cancellation.
+[Shared TCP captures](monitoring.md#clients-sharing-the-gateway) add ports
+without removing other listeners' subscriptions. Older firmware
 without ordered loss notices is rejected, not silently switched into Raw.
 
 For a model-aware read of one device, use its physical port, native subnet
@@ -222,7 +224,8 @@ async with BridgeManagement(client).trace([1]) as trace:
 
 The bounded observer doesn't steal responses. It exposes
 native RX, the origin and outcome of gateway TX attempts, invalid captures
-and both directions of tRPC. Exiting restores the previous trace mask.
+and both directions of tRPC. Exiting restores the previous trace mask on
+direct serial only.
 Tracing never enables reporting, changes mode, or grants raw transmit access.
 Use `trace-normal --status` to inspect the gateway's mask and lifetime
 drop counts, or `trace-normal --stop` to clear a trace after a disconnect.
@@ -278,8 +281,9 @@ Each report identifies the port or gateway, reason, last-seen gateway uptime
 in milliseconds and lifetime count. Repeats can share one notification.
 Counts saturate at 32 bits and reset at boot. This is not a frame capture or
 a device's network alarm word. Use `errors --status` to see enabled sources
-or `errors --stop` after a host disconnect. A clean watch exit restores the
-previous selection. [Wire format and reason codes](https://github.com/jameshilliard/tekmar-tn4-firmware/blob/master/docs/tpck-bridge.md#error-reporting).
+or `errors --stop` to disable all sources for every listener. A clean watch
+exit restores the previous selection on direct serial only.
+[Wire format and reason codes](https://github.com/jameshilliard/tekmar-tn4-firmware/blob/master/docs/tpck-bridge.md#error-reporting).
 
 ```python
 from tekmar_tn4 import ErrorReason, ErrorReporting, ErrorSource

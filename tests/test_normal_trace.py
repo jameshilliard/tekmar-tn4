@@ -280,10 +280,10 @@ class NormalTraceTests(unittest.IsolatedAsyncioTestCase):
                     return
                 caps = management(1, 1)
                 assert first + await reader.readexactly(len(caps) - 1) == caps
-                caps_reply = management(1, 4, bytes.fromhex("08000507"))
+                caps_reply = management(1, 4, bytes.fromhex("080005070040"))
                 writer.write(caps_reply)
                 before = bytes(1) + struct.pack("<5I", 0, 0, 0x7FFFFFFF, 0, 0)
-                after = bytes(1) + struct.pack("<5I", 0, 0, 0x80000001, 0, 0)
+                after = bytes([5]) + struct.pack("<5I", 0, 0, 0x80000001, 0, 0)
                 rx = serialize(
                     Packet(
                         0xD0,
@@ -297,12 +297,22 @@ class NormalTraceTests(unittest.IsolatedAsyncioTestCase):
                     ),
                 )
                 report = serialize(Packet(6, bytes.fromhex("023f010000 0100002b")))
+                other = serialize(
+                    Packet(
+                        0xD0,
+                        bytes.fromhex("00 00 07000000 76f00608 00032b0a06000000 01"),
+                    ),
+                )
                 steps = [
                     (caps, caps_reply),
                     (management(11, 1), management(11, 4, before)),
                     (
-                        management(11, 0, b"\x04"),
-                        management(11, 3, b"\x04") + rx + report,
+                        management(11, 0, b"\x84"),
+                        management(11, 3, b"\x81")
+                        + management(11, 3, b"\x84")
+                        + other
+                        + rx
+                        + report,
                     ),
                 ]
                 if requesting:
@@ -312,12 +322,7 @@ class NormalTraceTests(unittest.IsolatedAsyncioTestCase):
                             serialize(Packet(6, bytes.fromhex("043f010000 0100072b"))),
                         ),
                     )
-                steps.extend(
-                    [
-                        (management(11, 0, b"\0"), tx + management(11, 3, b"\0")),
-                        (management(11, 1), management(11, 4, after)),
-                    ],
-                )
+                steps.append((management(11, 1), tx + management(11, 4, after)))
                 for expected, reply in steps:
                     assert await reader.readexactly(len(expected)) == expected
                     writer.write(reply)

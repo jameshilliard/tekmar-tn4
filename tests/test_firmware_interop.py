@@ -27,6 +27,7 @@ from tekmar_tn4 import (
     ConnectionClosedError,
     DeviceIdentity,
     DeviceIdentityMismatchError,
+    ErrorSource,
     FirmwareInfo,
     FirmwareTarget,
     GatewayEndpoint,
@@ -128,8 +129,12 @@ async def _uart_step(
             raise RuntimeError(msg)
         reply = bytes.fromhex(row.decode("ascii"))
         if reply:
-            outgoing.write(reply)
-            await outgoing.drain()
+            try:
+                outgoing.write(reply)
+                await outgoing.drain()
+            except ConnectionError:
+                # A shared gateway can keep reporting after a client leaves.
+                return
 
 
 @asynccontextmanager
@@ -151,7 +156,8 @@ async def _serve_endpoint(
                 await _uart_step(reader, writer, program, control)
             finally:
                 writer.close()
-                await writer.wait_closed()
+                with suppress(ConnectionError):
+                    await writer.wait_closed()
 
     server = await asyncio.start_server(accept, "127.0.0.1", 0)
     endpoint = GatewayEndpoint.tcp("127.0.0.1", server.sockets[0].getsockname()[1])
@@ -400,6 +406,26 @@ class FirmwareInteropTests(unittest.IsolatedAsyncioTestCase):
                 assert client.clients is not None
                 (peer,) = client.clients.snapshot()
                 assert peer.local and peer.version
+
+    async def test_shared_subscriptions_survive_other_watchers_leaving(self) -> None:
+        async with (
+            _emulated_bridge(()) as bridge,
+            bridge.normal(select_mode=False) as client,
+        ):
+            manager = BridgeManagement(client)
+            errors = manager.error_reporting
+            assert client.shared_gateway
+            for port in (1, 3):
+                async with (
+                    manager.peer_capture([port]),
+                    errors.watch([ErrorSource(port)]),
+                ):
+                    assert (await manager.trace_state()).port_mask & (1 << port)
+            assert (await manager.trace_state()).port_mask == 10
+            assert await errors.sources() == {ErrorSource.PORT_1, ErrorSource.PORT_3}
+            assert not (await manager.stop_trace()).port_mask
+            await errors.set_sources([])
+            assert not await errors.sources()
 
     async def test_controller_reopens_endpoint_and_reseeds(self) -> None:
         async with _emulated_endpoint(()) as endpoint:

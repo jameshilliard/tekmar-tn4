@@ -84,6 +84,15 @@ class TpckParser:
         """Whether a partial frame is awaiting more input."""
         return self._state is not _State.WAIT_SOF
 
+    @property
+    def at_frame_start(self) -> bool:
+        """True just after accepting a start byte, including resynchronization."""
+        return (
+            self._state is _State.LENGTH
+            and self._length_prefix is None
+            and not self._escaped
+        )
+
     def reset(self) -> None:
         """Reset parser state and wait for the next start-of-frame."""
         self._state = _State.WAIT_SOF

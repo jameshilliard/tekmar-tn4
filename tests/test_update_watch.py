@@ -11,6 +11,7 @@ from tekmar_tn4 import (
     ConnectionClosedError,
     UpdateInProgressError,
 )
+from tekmar_tn4._isp_io import rom_ready
 from tekmar_tn4._update_watch import UpdateWatch
 from tekmar_tn4.protocol.packet import Packet
 
@@ -25,6 +26,84 @@ _CAPS = management(1, 4, bytes.fromhex("080005bffe3f"))
 
 
 class UpdateWatchTests(IsolatedAsyncioTestCase):
+    async def test_probe_preserves_grants_during_each_rom_response(self) -> None:
+        for prefix in (b"?", b"?\r\nJ\r\n"):
+
+            async def gateway(
+                reader: asyncio.StreamReader,
+                writer: asyncio.StreamWriter,
+                *,
+                prefix: bytes = prefix,
+            ) -> None:
+                self.assertEqual(await reader.readexactly(len(prefix)), prefix)
+                writer.write(_GRANT[:4])
+                await asyncio.sleep(0.01)
+                writer.write(_GRANT[4:] + b"Synchronized\r\n")
+                self.assertEqual(await reader.read(), b"")
+
+            with patch("tekmar_tn4._isp_io._PROBE_WINDOW", 0.05):
+                async with listen(gateway) as endpoint, endpoint.connect() as wire:
+                    with self.assertRaises(UpdateInProgressError):
+                        await rom_ready(wire)
+                    self.assertTrue(endpoint.waiting_for_update)
+
+    async def test_busy_then_foreign_grant_never_retries(self) -> None:
+        for prefix, cut in ((b"", 4), (b"", len(_GRANT)), (_CAPS, 4)):
+
+            async def gateway(
+                reader: asyncio.StreamReader,
+                writer: asyncio.StreamWriter,
+                *,
+                prefix: bytes = prefix,
+                cut: int = cut,
+            ) -> None:
+                caps = management(1, 1)
+                self.assertEqual(await reader.readexactly(len(caps)), caps)
+                writer.write(_CAPS)
+                acquire = management(27, 0, b"\x01abcdefgh")
+                self.assertEqual(await reader.readexactly(len(acquire)), acquire)
+                other = prefix + management(27, 3, b"\x01ijklmnop")
+                writer.write(management(27, 3, b"\x03abcdefgh") + other[:cut])
+                if cut < len(other):
+                    await asyncio.sleep(0.06)
+                    writer.write(other[cut:])
+                self.assertEqual(await reader.read(), b"")
+
+            with patch("tekmar_tn4.bridge.new_session_id", return_value=_OWNER):
+                async with listen(gateway) as endpoint, endpoint.connect() as wire:
+                    bridge = BridgeClient(wire)
+                    await bridge.identify()
+                    with self.assertRaises(UpdateInProgressError):
+                        await bridge.acquire_update()
+
+    async def test_incomplete_binary_frame_cannot_hide_isp_replies(self) -> None:
+        watch = UpdateWatch()
+        reader = asyncio.StreamReader()
+        with patch("tekmar_tn4._update_watch._QUIET_SECONDS", 0.15):
+            watch.begin(_OWNER)
+            async with asyncio.TaskGroup() as tasks, asyncio.timeout(2):
+                waiting = tasks.create_task(watch.wait(reader, b"\xca\xff\x06"))
+                for _ in range(6):
+                    await asyncio.sleep(0.05)
+                    reader.feed_data(b"0\r\n")
+                self.assertFalse(waiting.done())
+                reader.feed_data(_DONE)
+                await waiting
+        self.assertIsNone(watch.deadline)
+
+    async def test_resynchronized_frame_keeps_the_last_isp_activity(self) -> None:
+        watch = UpdateWatch()
+        watch.begin(_OWNER)
+        original = watch.deadline
+        assert original is not None
+        reader = asyncio.StreamReader()
+        reader.feed_data(b"\xca\xff\x06J\r\n" + _CAPS)
+        reader.feed_eof()
+        with self.assertRaises(ConnectionClosedError):
+            await watch.wait(reader)
+        assert watch.deadline is not None
+        self.assertGreater(watch.deadline, original)
+
     async def test_fragmented_echo_keeps_extending_the_quiet_deadline(self) -> None:
         reader = asyncio.StreamReader()
         watch = UpdateWatch()

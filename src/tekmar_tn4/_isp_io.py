@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from ._update_watch import manual_handoff, update_notice
 from .exceptions import ConnectionClosedError, ProtocolError, UpdateInProgressError
 from .protocol.bridge import UpdatePhase
-from .protocol.tpck import TpckParser
+from .protocol.tpck import SOF, TpckParser
 
 if TYPE_CHECKING:
     from ._wire import Wire
@@ -23,6 +23,10 @@ _UU_LINE = 45
 _UU_BLOCK = _UU_LINE * 20
 _PROBE_WINDOW = 0.4
 _LISTEN_BYTES = 256
+
+
+class _ApplicationReplyError(Exception):
+    """A TPCK start byte interrupted the tentative ROM exchange."""
 
 
 async def _send_line(wire: Wire, data: bytes) -> None:
@@ -61,6 +65,8 @@ async def _probe_line(wire: Wire) -> bytes | None:
         if not byte:
             msg = "gateway disconnected during identification"
             raise ConnectionClosedError(msg)
+        if byte[0] == SOF:
+            raise _ApplicationReplyError
         if byte == b"\n":
             return bytes(buf[:-1]) if buf.endswith(b"\r") else None
         if byte != b"\r" and not byte.isalnum() and byte != b"?":
@@ -69,7 +75,7 @@ async def _probe_line(wire: Wire) -> bytes | None:
     return None
 
 
-async def listen_before_probe(wire: Wire) -> bool:
+async def listen_before_probe(wire: Wire, *, initial: bytes = b"") -> bool:
     """Avoid probing through another host's ROM transfer on a shared UART."""
     wire.listened = True
     data = bytearray()
@@ -77,7 +83,8 @@ async def listen_before_probe(wire: Wire) -> bool:
     try:
         async with asyncio.timeout(_PROBE_WINDOW):
             while True:
-                chunk = await wire.reader.read(_LISTEN_BYTES)
+                chunk = initial or await wire.reader.read(_LISTEN_BYTES)
+                initial = b""
                 if not chunk:
                     msg = "gateway disconnected during identification"
                     raise ConnectionClosedError(msg)
@@ -102,6 +109,9 @@ async def listen_before_probe(wire: Wire) -> bool:
     except TimeoutError:
         if not data:
             return False
+        if parser.in_frame:
+            msg = "incomplete gateway frame during identification"
+            raise ConnectionClosedError(msg) from None
     if not data.isascii() or any(c not in b"\r\n" and c < ord(" ") for c in data):
         return True
     wire.updates.begin(None)
@@ -113,6 +123,16 @@ async def rom_ready(wire: Wire) -> bool:
     """Identify a fresh or synchronized ROM without unlocking it."""
     if await listen_before_probe(wire):
         return False
+    try:
+        return await _probe_rom(wire)
+    except _ApplicationReplyError:
+        # A grant may arrive after either probe. Finish the packet outside
+        # the ROM reply timer so its timeout cannot trigger another write.
+        await listen_before_probe(wire, initial=bytes([SOF]))
+        return False
+
+
+async def _probe_rom(wire: Wire) -> bool:
     await wire.write(b"?")
     try:
         async with asyncio.timeout(_PROBE_WINDOW):

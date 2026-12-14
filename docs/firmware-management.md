@@ -97,11 +97,16 @@ Echoes do not replace success codes or flash verification.
   installer keeps a matching sector and automatically replaces a different
   one. No recovery switch or list of older custom hashes is needed.
 - For a recovery replacement the installer checks the staged bytes in SRAM,
-  writes and compares the body, and writes the first 256 bytes last. It
+  writes and compares the body, and writes the first 256 bytes last. This
+  also applies to the first migration from stock. It
   verifies the whole sector, including physical vectors, before erasing
   application sectors. The application header is written last. The installer
   verifies the complete image on the MCU before boot and checks the running
   target, port count and revision afterwards.
+
+After recovery is installed, each reset checks the sealed image with
+SHA-256 before entering the application. An incomplete or invalid application
+returns to ROM ISP, not to the previous firmware.
 
 Keep power connected. If interrupted, reconnect in ISP and run the same
 update. A complete recovery body with the first 256 bytes still erased can

@@ -31,6 +31,14 @@ with the same endpoint to renegotiate and refresh state. Ordinary replies,
 trace configuration and mode changes still share a physical link. See the
 [wire exchange](https://github.com/jameshilliard/tekmar-tn4-firmware/blob/master/docs/tpck-bridge.md#shared-uart-clients).
 
+Custom firmware connections through `GatewayEndpoint.tcp()` assume the
+UART may be shared. A controller leaves reporting on when joining,
+rediscovering or disconnecting. Trace and error watchers ask the gateway to
+add their sources atomically, filter the resulting stream locally and leave
+the combined selection enabled on exit. They require the
+`ADDITIVE_SUBSCRIPTIONS` capability. Explicit stop commands still clear
+the selection for **everyone**. Only use them when no other client needs it.
+
 ## Device presence
 
 `tekmar-tn4 presence --tcp HOST:PORT` reads the custom gateway's Normal-mode
@@ -451,7 +459,8 @@ detects a gateway reboot even when the USB adapter or TCP bridge stays
 connected. A missing subscription or response makes the monitor discard
 the old state and reopen the link without trying to restore the old trace
 mask on the lost session. This check never sends on a tN4 line, including
-when the monitor is passive. A normal stop still restores its saved mask.
+when the monitor is passive. A normal stop restores the saved mask on a
+direct serial connection, but leaves shared TCP subscriptions in place.
 An active monitor also checks a port when its first addressable peer is
 observed without a MasterPresent header. The one MasterQuery uses the
 same per-port queue as other reads; a quiet line does not cause polling.

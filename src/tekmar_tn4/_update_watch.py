@@ -53,6 +53,7 @@ class UpdateWatch:
         """Listen only. Timeout or completion permits identification, never a write."""
         parser = TpckParser(strict_checksum=False)
         loop = asyncio.get_running_loop()
+        before_frame = self.deadline
         while self.deadline is not None:
             if pending:
                 data, pending = pending, b""
@@ -71,14 +72,16 @@ class UpdateWatch:
                 if not data:
                     msg = "gateway disconnected during another client's update"
                     raise ConnectionClosedError(msg)
-            # Renew even on one byte of a ROM echo. Confirmed application
-            # traffic must not hold us forever if the completion was lost.
+            # A truncated TPCK header can precede ROM echoes. Treat every
+            # fragment as activity until a complete valid frame proves otherwise.
             renew = loop.time() + _QUIET_SECONDS
             for byte in data:
                 if (packet := parser.feed(byte)) is None:
-                    if not parser.in_frame:
-                        self.deadline = renew
+                    if parser.at_frame_start:
+                        before_frame = self.deadline
+                    self.deadline = renew
                     continue
+                self.deadline = before_frame
                 if manual_handoff(packet):
                     self.begin(None)
                     continue

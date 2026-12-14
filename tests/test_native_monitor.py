@@ -20,8 +20,8 @@ if TYPE_CHECKING:
     from tekmar_tn4 import Tn4Frame
 
 _CAP = "0101f04b54"
-_SUPPORT = "0401f04b54080005bf2e"  # Only the targeted reads used by these scripts.
-_SCAN_SUPPORT = "0401f04b54080005bf3e"
+_SUPPORT = "0401f04b54080005bf2e40"  # Only the targeted reads used by these scripts.
+_SCAN_SUPPORT = "0401f04b54080005bf3e40"
 _TRACE = "010bf04b54"
 _COUNTS = "00" * 20
 _ID = "03354000000000000000"
@@ -37,6 +37,7 @@ class Gateway:
         self.reader = reader
         self.writer = writer
         self.support = _SUPPORT
+        self.selected = "00"
 
     async def expect(self, request: str) -> None:
         data = serialize(Packet(6, bytes.fromhex(request)))
@@ -53,7 +54,9 @@ class Gateway:
         await self.exchange(_CAP, self.support)  # Application identification.
         await self.exchange(_CAP, self.support)  # Normal peer capture features.
         await self.exchange(_TRACE, "040bf04b5400" + _COUNTS)
-        await self.exchange("000bf04b54" + mask, "030bf04b54" + mask)
+        self.selected = mask
+        add = f"{int(mask, 16) | 0x80:02x}"
+        await self.exchange("000bf04b54" + add, "030bf04b54" + add)
         if active:
             await self.exchange(_CAP, self.support)  # Ordered active reads.
 
@@ -99,9 +102,8 @@ class Gateway:
         self.report(frame(0x3FF, b""))
         await self.identify(_ID, product, TEST_PATH)
 
-    async def restore(self) -> None:
-        await self.exchange("000bf04b5400", "030bf04b5400")
-        await self.exchange(_TRACE, "040bf04b5400" + _COUNTS)
+    async def finish_capture(self) -> None:
+        await self.exchange(_TRACE, "040bf04b54" + self.selected + _COUNTS)
 
     async def close(self) -> None:
         self.writer.close()
@@ -176,7 +178,7 @@ class NativeMonitorTests(unittest.IsolatedAsyncioTestCase):
                 async with asyncio.timeout(0.04):
                     await gateway.reader.read(1)
             running.cancel()
-            await gateway.restore()
+            await gateway.finish_capture()
 
         assert not monitor.state.port_subnets_checked(quiet.port)
 
@@ -199,7 +201,7 @@ class NativeMonitorTests(unittest.IsolatedAsyncioTestCase):
             await wait_for_port_check(monitor, path.port)
             assert monitor.state.master_subnets(path.port) == (path.subnet,)
             running.cancel()
-            await gateway.restore()
+            await gateway.finish_capture()
 
     async def test_passive_monitor_does_not_query_an_unclaimed_port(self) -> None:
         path = TEST_PATH
@@ -215,7 +217,7 @@ class NativeMonitorTests(unittest.IsolatedAsyncioTestCase):
                 async with asyncio.timeout(0.04):
                     await gateway.reader.read(1)
             running.cancel()
-            await gateway.restore()
+            await gateway.finish_capture()
 
     async def test_gap_supersedes_inflight_port_check_and_rearms_only_that_port(
         self,
@@ -241,7 +243,7 @@ class NativeMonitorTests(unittest.IsolatedAsyncioTestCase):
             gateway.expire_master(path.port, tx_outcome="01")  # Completed without ACK.
             await wait_for_port_check(monitor, path.port)
             running.cancel()
-            await gateway.restore()
+            await gateway.finish_capture()
 
     async def test_subnet_scan_identifies_quiet_nodes_and_rearms_only_after_loss(
         self,
@@ -271,7 +273,7 @@ class NativeMonitorTests(unittest.IsolatedAsyncioTestCase):
             await gateway.discover(master.port, master.subnet)
             assert monitor.state.identity(quiet) is None
             running.cancel()
-            await gateway.restore()
+            await gateway.finish_capture()
 
     async def test_competing_subnet_headers_do_not_trigger_a_queued_scan(self) -> None:
         master = Tn4Path(3, 0x53, 0)
@@ -293,7 +295,7 @@ class NativeMonitorTests(unittest.IsolatedAsyncioTestCase):
                     await gateway.reader.read(1)
             assert monitor.state.master_subnets(3) == (0x53, 0x62)
             running.cancel()
-            await gateway.restore()
+            await gateway.finish_capture()
 
     async def test_reconnect_clears_old_observations_and_reuses_new_connection(
         self,
@@ -332,7 +334,7 @@ class NativeMonitorTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ConnectionClosedError):
                 await manager.capabilities()
             running.cancel()
-            await second.restore()
+            await second.finish_capture()
             with self.assertRaises(asyncio.CancelledError):
                 await running
             assert await second.reader.read() == b""
@@ -360,7 +362,7 @@ class NativeMonitorTests(unittest.IsolatedAsyncioTestCase):
             assert monitor.state is previous and monitor.state.paths
             assert self.accepted.empty()
             running.cancel()
-            await gateway.restore()
+            await gateway.finish_capture()
 
     async def test_gateway_restart_with_open_stream_reopens_capture(self) -> None:
         monitor = NativeMonitor(
@@ -400,7 +402,7 @@ class NativeMonitorTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ConnectionClosedError):
                 await manager.capabilities()
             running.cancel()
-            await second.restore()
+            await second.finish_capture()
 
     async def test_unanswered_idle_check_reopens_an_open_stream(self) -> None:
         monitor = NativeMonitor(
@@ -433,7 +435,7 @@ class NativeMonitorTests(unittest.IsolatedAsyncioTestCase):
             await wait_for_product(monitor, 200004)
             assert monitor.last_error is None
             running.cancel()
-            await second.restore()
+            await second.finish_capture()
 
     async def test_independent_plant_probes_require_trace_and_recover_after_loss(
         self,
@@ -470,7 +472,7 @@ class NativeMonitorTests(unittest.IsolatedAsyncioTestCase):
             assert [s.source.port for s in system.loops if s.source] == [3, 2]
             assert monitor.state.dropped == 1
             running.cancel()
-            await gateway.restore()
+            await gateway.finish_capture()
 
     async def test_plant_probe_restarts_from_new_evidence_after_reconnect(self) -> None:
         path = Tn4Path(3, 0x53, 0)
@@ -491,7 +493,7 @@ class NativeMonitorTests(unittest.IsolatedAsyncioTestCase):
                     await gateway.close()
                 else:
                     running.cancel()
-                    await gateway.restore()
+                    await gateway.finish_capture()
 
     async def test_rejected_capture_features_are_not_retried(self) -> None:
         monitor = NativeMonitor(self.endpoint, reconnect_interval=0.01)
@@ -540,7 +542,7 @@ class NativeMonitorTests(unittest.IsolatedAsyncioTestCase):
             assert monitor.state is previous and monitor.management is manager
             assert monitor.last_error is None and self.accepted.empty()
             running.cancel()
-            await gateway.restore()
+            await gateway.finish_capture()
 
     async def test_busy_and_terminal_in_one_burst_do_not_retry_a_moved_address(
         self,
@@ -562,7 +564,7 @@ class NativeMonitorTests(unittest.IsolatedAsyncioTestCase):
             await wait_for_product(monitor, 200003, moved)
             assert monitor.state.paths == (moved,) and self.accepted.empty()
             running.cancel()
-            await gateway.restore()
+            await gateway.finish_capture()
 
     async def test_admitted_read_timeout_keeps_capture_alive_and_is_not_replayed(
         self,
@@ -591,7 +593,7 @@ class NativeMonitorTests(unittest.IsolatedAsyncioTestCase):
             assert monitor.state.identity(TEST_PATH) is None
             assert monitor.last_error is None and self.accepted.empty()
             running.cancel()
-            await gateway.restore()
+            await gateway.finish_capture()
 
     async def test_silent_gateway_startup_respects_timeout_and_can_be_cancelled(
         self,

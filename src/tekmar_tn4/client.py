@@ -102,10 +102,12 @@ class TekmarTn4Client:
         *,
         readback_methods: frozenset[int] = frozenset(),
         reports_configured_mode: bool = False,
+        shared_gateway: bool = False,
         can_reconnect: bool = True,
     ) -> None:
         self.transport = transport
         self.reports_configured_mode = reports_configured_mode
+        self.shared_gateway = shared_gateway
         self.can_reconnect = can_reconnect
         self.session = TekmarTn4Session(transport, readback_methods=readback_methods)
 
@@ -534,6 +536,9 @@ class TekmarTn4Client:
         sending a disable, cleanup gets up to five additional seconds, capped
         by the specified timeout.
         """
+        if manage_reporting and self.shared_gateway:
+            msg = "cannot suspend reporting during discovery on a shared gateway"
+            raise ValueError(msg)
 
         async def delay() -> None:
             if write_delay > 0:

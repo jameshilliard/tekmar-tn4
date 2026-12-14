@@ -275,7 +275,10 @@ class TekmarTn4Controller:
                     self.client.session.observe_messages(self._observe_wire),
                 )
                 with self.client.session.connection_scope():
-                    await self._set_reporting_confirmed(enabled=False)
+                    # ReportingState is global. A shared client joining or
+                    # leaving must not invalidate every other controller.
+                    if not self.client.shared_gateway:
+                        await self._set_reporting_confirmed(enabled=False)
                     state = await self._read_state(None)
                     # Subscribe before enabling push so the first reports aren't lost.
                     matched = set(DEVICE_METADATA_FIELDS)
@@ -292,7 +295,10 @@ class TekmarTn4Controller:
                 if self._reports is not None:
                     self._reports.close()
                     self._reports = None
-                if self.client.session.connection_generation == generation:
+                if (
+                    not self.client.shared_gateway
+                    and self.client.session.connection_generation == generation
+                ):
                     await self._set_reporting_best_effort(enabled=True)
                 raise
             state.invalidate_devices(
@@ -308,7 +314,7 @@ class TekmarTn4Controller:
             return state
 
     async def stop(self) -> None:
-        """Stop reporting and close the gateway connection."""
+        """Close this connection, leaving shared reporting enabled."""
         async with self._lifecycle_lock:
             self._running = False
             self._ready_generation = None
@@ -324,7 +330,8 @@ class TekmarTn4Controller:
                 if self._reports is not None:
                     self._reports.close()
                     self._reports = None
-                await self._set_reporting_best_effort(enabled=False)
+                if not self.client.shared_gateway:
+                    await self._set_reporting_best_effort(enabled=False)
             finally:
                 await self.client.close()
 
@@ -400,6 +407,9 @@ class TekmarTn4Controller:
         updates while topology is refreshed. Set `pause_reporting=True` for the
         older conservative behavior of disabling reports around discovery.
         """
+        if pause_reporting and self.client.shared_gateway:
+            msg = "cannot pause reporting on a shared gateway"
+            raise ValueError(msg)
         async with self._refresh_lock:
             confirmed = self._inventory_confirmed
             self._inventory_confirmed = False

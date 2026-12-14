@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from .protocol.packet import Packet
 
 _TX_DETAILS = 2
+_TRACE_PREFIX_BYTES = 2
 _STOCK_PREFIX = Struct("<BBI")
 
 
@@ -164,7 +165,21 @@ class TracePacket:
 class NormalTrace(CaptureBuffer[TracePacket]):
     """Single-consumer diagnostic trace of both wire directions."""
 
+    port_mask: int | None = None
+
     def record(self, packet: Packet, *, outbound: bool) -> None:
+        if (
+            self.port_mask is not None
+            and packet.type == TYPE_NORMAL_TRACE
+            and len(packet.data) >= _TRACE_PREFIX_BYTES
+            and packet.data[0] in CaptureEvent
+        ):
+            # Keep unknown records visible. A gap identifies affected ports
+            # by mask, whereas the data events name a single physical port.
+            event, port = packet.data[:_TRACE_PREFIX_BYTES]
+            ports = port if event == CaptureEvent.GAP else 1 << port
+            if not self.port_mask & ports:
+                return
         self._put(TracePacket(monotonic_ns(), outbound, packet))
 
 
