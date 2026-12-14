@@ -86,6 +86,7 @@ from .native_target_edit import ThermostatTargetChange
 from .native_water import read_water
 from .native_write import NativeWriteStatus
 from .normal_trace import NormalNativeSession, NormalPeerCapture
+from .protocol.bridge import ClientRole
 from .protocol.packet import TYPE_TN4
 from .protocol.tn4.message import (
     RxFlag,
@@ -984,7 +985,7 @@ def _normal_client(link: _CommandLink) -> AbstractAsyncContextManager[TekmarTn4C
     return (
         nullcontext(link)
         if isinstance(link, TekmarTn4Client)
-        else link.normal(select_mode=False)
+        else link.normal(select_mode=False, role=ClientRole.CLI)
     )
 
 
@@ -1049,7 +1050,10 @@ async def _native(
                         )
         elif args.command == "timing":
             physical = _exclusive(bridge)
-            async with physical.normal(select_mode=False) as normal:
+            async with physical.normal(
+                select_mode=False,
+                role=ClientRole.CLI,
+            ) as normal:
                 management = BridgeManagement(normal)
                 emit(
                     {
@@ -1065,7 +1069,7 @@ async def _native(
         ):
             await _normal_trace(_exclusive(bridge), args, emit)
         elif args.command == "request":
-            async with _exclusive(bridge).normal() as normal:
+            async with _exclusive(bridge).normal(role=ClientRole.CLI) as normal:
                 await _request(normal, args, stdout)
         elif args.command in _BLOCK_EDITS:
             return await _native_block_edit(bridge, args, emit)
@@ -2097,7 +2101,7 @@ async def _normal_trace(
     requesting = args.command == "request"
     ports = args.trace_port if requesting else args.port
     result = None
-    async with bridge.normal(select_mode=False) as client:
+    async with bridge.normal(select_mode=False, role=ClientRole.CLI) as client:
         management = BridgeManagement(client)
         if not requesting and (args.status or args.stop):
             state = (

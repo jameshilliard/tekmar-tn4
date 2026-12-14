@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 from tekmar_tn4 import (
     BridgeClient,
     BridgeManagement,
+    ClientRole,
     ConnectionClosedError,
     FailureReason,
     FirmwareInfo,
@@ -191,7 +192,10 @@ class NormalDiscoveryTests(unittest.IsolatedAsyncioTestCase):
                     stdout=output,
                 )
                 assert code == 0
-            bridge.normal.assert_called_once_with(select_mode=False)
+            bridge.normal.assert_called_once_with(
+                select_mode=False,
+                role=ClientRole.CLI,
+            )
             bridge.stream.assert_not_called()
         records = list(map(json.loads, output.getvalue().splitlines()))
         summary = next(r for r in records if "identity_probes" in r)

@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 from tekmar_tn4 import (
     BridgeClient,
     BridgeManagement,
+    ClientRole,
     FailureReason,
     NativeField,
     NativePortBusyError,
@@ -248,6 +249,9 @@ class NormalEditTests(unittest.IsolatedAsyncioTestCase):
                 opened.return_value.__aenter__.return_value = gateway
                 assert await run(args, stdout=out) == 0
             assert json.loads(out.getvalue())["status"] == "preview"
-            gateway.normal.assert_called_once_with(select_mode=False)
+            gateway.normal.assert_called_once_with(
+                select_mode=False,
+                role=ClientRole.CLI,
+            )
             gateway.stream.assert_not_called()
         assert not script.rows

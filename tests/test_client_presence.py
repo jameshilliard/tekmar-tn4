@@ -1,0 +1,153 @@
+"""The bridge echoes tRPC reports, never another application's requests."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import TYPE_CHECKING
+from unittest import IsolatedAsyncioTestCase
+from unittest.mock import patch
+
+from tekmar_tn4 import BridgeClient, ClientRole
+from tekmar_tn4.protocol.bridge import Announcement
+from tekmar_tn4.protocol.tpck import TpckParser
+
+from .test_bridge import listen, management
+
+if TYPE_CHECKING:
+    from tekmar_tn4 import LinkClient, TekmarTn4Client
+
+
+class Relay:
+    def __init__(self) -> None:
+        self.listeners: set[asyncio.StreamWriter] = set()
+        self.sent: list[bytes] = []
+
+    def broadcast(self, frame: bytes) -> None:
+        for listener in self.listeners:
+            listener.write(frame)
+
+    async def serve(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+    ) -> None:
+        self.listeners.add(writer)
+        parser = TpckParser(strict_checksum=True)
+        try:
+            while data := await reader.read(256):
+                for byte in data:
+                    if (packet := parser.feed(byte)) is None:
+                        continue
+                    if packet.data == bytes.fromhex("0101f04b54"):
+                        self.broadcast(management(1, 4, bytes.fromhex("080005bffe1f")))
+                    else:
+                        assert packet.data.startswith(bytes.fromhex("001af04b54"))
+                        self.sent.append(packet.data[5:])
+                        self.broadcast(management(26, 2, packet.data[5:]))
+        finally:
+            self.listeners.remove(writer)
+
+
+async def roster(client: TekmarTn4Client, n: int) -> tuple[LinkClient, ...]:
+    assert client.clients is not None
+    async with asyncio.timeout(2):
+        async for peers in client.clients.updates():
+            if len(peers) == n:
+                return peers
+    raise AssertionError
+
+
+class ClientPresenceTests(IsolatedAsyncioTestCase):
+    async def test_second_client_discovers_first_without_a_reply_loop(self) -> None:
+        relay = Relay()
+        async with listen(relay.serve) as endpoint:
+            first = BridgeClient.reconnecting_normal(
+                endpoint,
+                role=ClientRole.DASHBOARD,
+            )
+            async with first:
+                (original,) = await roster(first, 1)
+                self.assertTrue(original.local)
+                async with endpoint.connect() as wire:
+                    bridge = BridgeClient(wire)
+                    await bridge.identify()
+                    async with bridge.normal(select_mode=False) as second:
+                        own, peer = await roster(second, 2)
+                        self.assertTrue(own.local)
+                        self.assertEqual(own.role, ClientRole.PYTHON)
+                        self.assertFalse(peer.local)
+                        self.assertEqual(peer.session_id, original.session_id)
+                        self.assertEqual(peer.role, ClientRole.DASHBOARD)
+                        self.assertTrue(peer.version)
+                        self.assertEqual(
+                            {p.session_id for p in await roster(first, 2)},
+                            {peer.session_id, own.session_id},
+                        )
+                        self.assertEqual(first.session.pending_request_count, 0)
+                        caps = await first.read_message(timeout=1)
+                        assert caps is not None
+                        self.assertEqual(caps.method_id, 0x544BF001)
+                        self.assertIsNone(await first.read_message(timeout=0.3))
+                        self.assertEqual([b[0] for b in relay.sent], [1, 1, 2])
+                    await roster(first, 1)
+                self.assertEqual([b[0] for b in relay.sent], [1, 1, 2, 3])
+            async with first:
+                (current,) = await roster(first, 1)
+                self.assertNotEqual(original.session_id, current.session_id)
+
+    async def test_simultaneous_sessions_and_expiry(self) -> None:
+        relay = Relay()
+        async with listen(relay.serve) as endpoint:
+            clients = [BridgeClient.reconnecting_normal(endpoint) for _ in range(3)]
+            try:
+                await asyncio.gather(*(c.open() for c in clients))
+                for client in clients:
+                    rows = await roster(client, 3)
+                    self.assertEqual(sum(peer.local for peer in rows), 1)
+                relay.broadcast(management(26, 2, b"\x02\x04abcdefgh2.1"))
+                await roster(clients[0], 4)
+                # Miss the foreign client's departure. Its heartbeat is absent.
+                with patch("tekmar_tn4.client_presence._MAX_AGE", 0):
+                    await roster(clients[0], 0)
+            finally:
+                await asyncio.gather(*(c.close() for c in clients))
+
+    async def test_handoff_stops_announcements_and_suppresses_departure(self) -> None:
+        relay = Relay()
+        async with listen(relay.serve) as endpoint:
+            async with BridgeClient.reconnecting_normal(endpoint) as client:
+                await roster(client, 1)
+                relay.broadcast(management(5, 3))
+                await roster(client, 0)
+            self.assertEqual([b[0] for b in relay.sent], [1])
+
+    async def test_heartbeat_repairs_a_missed_join(self) -> None:
+        relay = Relay()
+        with patch("tekmar_tn4.client_presence._HEARTBEAT", 0.05):
+            async with (
+                listen(relay.serve) as endpoint,
+                BridgeClient.reconnecting_normal(endpoint) as client,
+            ):
+                (host,) = await roster(client, 1)
+                self.assertIsNotNone(client.clients)
+                assert client.clients is not None
+                async with asyncio.timeout(2):
+                    async for rows in client.clients.updates():
+                        if rows and rows[0].last_seen > host.last_seen:
+                            break
+                self.assertEqual(relay.sent[1], b"\x02" + relay.sent[0][1:])
+
+    def test_wire_validation(self) -> None:
+        for data in [
+            bytes(16),
+            b"\x04\x01abcdefgh1",
+            b"\x01\x01abcdefgh",
+            b"\x02\x01abcdefgh1 ",
+            b"\x01\x01abcdefgh\xff",
+            b"\x01" * 33,
+        ]:
+            self.assertIsNone(Announcement.decode(data))
+        example = b"\x01\xffabcdefgh1.0"
+        decoded = Announcement.decode(example)
+        assert decoded is not None
+        self.assertEqual(decoded.encode(), example)

@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 from tekmar_tn4 import (
     BridgeClient,
     BridgeManagement,
+    ClientRole,
     FailureReason,
     NormalPeerCapture,
     Packet,
@@ -240,7 +241,10 @@ class NormalWaterTests(unittest.IsolatedAsyncioTestCase):
                 opened.assert_not_called()
                 tasks.create_task(gateway())
                 assert await run(parser.parse_args(args), stdout=output) == 0
-            bridge.normal.assert_called_once_with(select_mode=False)
+            bridge.normal.assert_called_once_with(
+                select_mode=False,
+                role=ClientRole.CLI,
+            )
             bridge.stream.assert_not_called()
         data = json.loads(output.getvalue())
         assert data["water_sources"][0]["port"] == 3 and not data["master_queries"]

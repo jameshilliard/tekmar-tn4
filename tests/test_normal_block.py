@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 from tekmar_tn4 import (
     BridgeClient,
     BridgeManagement,
+    ClientRole,
     NativeTransmitError,
     NullTransport,
     ProtocolError,
@@ -108,7 +109,10 @@ class NormalBlockTests(unittest.IsolatedAsyncioTestCase):
                     await run(parser.parse_args([*args, "--ack"]), stdout=stdout)
                 opened.assert_not_called()
                 assert await run(parser.parse_args(args), stdout=stdout) == 0
-            bridge.normal.assert_called_once_with(select_mode=False)
+            bridge.normal.assert_called_once_with(
+                select_mode=False,
+                role=ClientRole.CLI,
+            )
             bridge.stream.assert_not_called()
         assert json.loads(stdout.getvalue())["fields"]["schedule_id"] == 3
         assert parser.parse_args([*args, "--raw", "--ack"]).raw
@@ -172,7 +176,10 @@ class NormalBlockTests(unittest.IsolatedAsyncioTestCase):
             with patch("tekmar_tn4.cli.open_gateway") as opened:
                 opened.return_value.__aenter__.return_value = bridge
                 assert await run(args, stdout=out) == 1
-            bridge.normal.assert_called_once_with(select_mode=False)
+            bridge.normal.assert_called_once_with(
+                select_mode=False,
+                role=ClientRole.CLI,
+            )
             bridge.stream.assert_not_called()
         result = json.loads(out.getvalue())["block_read"]
         assert result["missing_nodes"] == [31]

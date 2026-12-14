@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 from ._bridge_diagnostics import PORT_DROPS
 from .client import TekmarTn4Client
+from .client_presence import ClientPresence
 from .constants import TN4_PORTS
 from .exceptions import (
     ConnectionClosedError,
@@ -28,6 +29,7 @@ from .management import (
     sample_capture_counters,
     unpack_diagnostic,
 )
+from .protocol.bridge import ClientRole
 from .protocol.packet import TYPE_TN4, TYPE_TRPC, Packet
 from .protocol.tpck import TpckParser, serialize
 from .protocol.trpc import TrpcMethod, TrpcService
@@ -335,16 +337,27 @@ class BridgeClient:
         self,
         *,
         select_mode: bool = True,
+        role: ClientRole = ClientRole.PYTHON,
     ) -> AsyncIterator[TekmarTn4Client]:
         """Borrow the current physical connection for tRPC; it cannot be reopened."""
-        async with (
-            self._normal_transport(select_mode=select_mode) as transport,
-            _normal_client(transport, can_reconnect=False) as client,
-        ):
-            yield client
+        async with self._normal_transport(select_mode=select_mode) as transport:
+            client = _normal_client(transport, can_reconnect=False)
+            client.session.clients = self._presence(role)
+            async with client:
+                yield client
+
+    def _presence(self, role: ClientRole) -> ClientPresence | None:
+        if self._features & BridgeFeature.CLIENT_PRESENCE:
+            return ClientPresence(role)
+        return None
 
     @classmethod
-    def reconnecting_normal(cls, endpoint: GatewayEndpoint) -> TekmarTn4Client:
+    def reconnecting_normal(
+        cls,
+        endpoint: GatewayEndpoint,
+        *,
+        role: ClientRole = ClientRole.PYTHON,
+    ) -> TekmarTn4Client:
         """Reopen the running Normal application without provisioning firmware."""
 
         @asynccontextmanager
@@ -355,9 +368,11 @@ class BridgeClient:
                 async with bridge._normal_transport(
                     select_mode=caps.mode is BridgeMode.RAW,
                 ) as transport:
+                    client.session.clients = bridge._presence(role)
                     yield transport
 
-        return _normal_client(_EndpointTransport(connect), can_reconnect=True)
+        client = _normal_client(_EndpointTransport(connect), can_reconnect=True)
+        return client
 
     @asynccontextmanager
     async def _raw_mode(

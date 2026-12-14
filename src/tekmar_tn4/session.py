@@ -11,7 +11,9 @@ from dataclasses import dataclass
 from enum import Enum, auto
 from typing import TYPE_CHECKING, Self
 
-from ._bridge_diagnostics import ERROR_REPORTING_METHOD
+from ._bridge_diagnostics import (
+    ERROR_REPORTING_METHOD,
+)
 from .constants import TN4_PORTS, ThaSetback, ThaValue
 from .exceptions import (
     ConnectionClosedError,
@@ -19,6 +21,7 @@ from .exceptions import (
     ProtocolError,
     ReportOverflowError,
 )
+from .protocol.bridge import CLIENT_PRESENCE_METHOD, ENTER_UPDATE_METHOD, MODE_METHOD
 from .protocol.packet import TYPE_TRPC
 from .protocol.trpc import (
     AddressFields,
@@ -34,6 +37,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Hashable, Iterator
     from types import TracebackType
 
+    from .client_presence import ClientPresence
     from .error_reports import ErrorReports
     from .normal_trace import NormalPeerCapture, NormalTrace
     from .protocol.packet import Packet
@@ -169,6 +173,7 @@ class TekmarTn4Session:
         readback_methods: frozenset[int] = frozenset(),
     ) -> None:
         self.transport = transport
+        self.clients: ClientPresence | None = None
         self.readback_methods = readback_methods
         self.max_message_backlog = max_message_backlog
         self.max_packet_backlog = max_packet_backlog
@@ -296,6 +301,13 @@ class TekmarTn4Session:
         self._message_backlog.clear()
         self._closed = False
         self._reader_error = None
+        if self.clients is not None:
+            try:
+                await self.clients.start(self.write_message)
+            except BaseException:
+                self._closed = True
+                await self.transport.close()
+                raise
         self._reader_task = asyncio.create_task(
             self._read_loop(),
             name="tekmar tN4 session reader",
@@ -312,6 +324,11 @@ class TekmarTn4Session:
 
     async def _close(self) -> None:
         self._closed = True
+        if self.clients is not None:
+            leave = await self.clients.stop()
+            if leave is not None and self.transport.is_open:
+                with suppress(OSError, ConnectionClosedError):
+                    await self._write_transport(leave.to_packet())
         self._finish_traces()
         self._finish_errors()
         task = self._reader_task
@@ -903,6 +920,23 @@ class TekmarTn4Session:
             await self._dispatch_message(message)
 
     async def _dispatch_message(self, message: TrpcPacket) -> None:
+        if message.method_id == CLIENT_PRESENCE_METHOD:
+            if self.clients is not None and message.service is TrpcService.REPORT:
+                self.clients.record(message.extra)
+            return
+        if (
+            self.clients is not None
+            and message.service is TrpcService.RESPONSE_UPDATE
+            and (
+                message.method_id == ENTER_UPDATE_METHOD
+                or (
+                    message.method_id == MODE_METHOD
+                    and message.extra.startswith(b"\x01")
+                )
+            )
+        ):
+            # Another host can switch the shared UART out of Normal mode.
+            await self.clients.stop()
         if message.method_id == ERROR_REPORTING_METHOD:
             if message.service == TrpcService.REPORT:
                 if self._error_reports is not None:
@@ -1195,6 +1229,8 @@ class TekmarTn4Session:
 
     async def _set_reader_error(self, err: BaseException) -> None:
         self._closed = True
+        if self.clients is not None:
+            await self.clients.stop()
         self._finish_traces(err)
         self._finish_errors(err)
         self._reader_error = err

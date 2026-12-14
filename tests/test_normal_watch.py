@@ -12,6 +12,7 @@ from tekmar_tn4 import (
     BridgeClient,
     BridgeManagement,
     CaptureGap,
+    ClientRole,
     ConnectionClosedError,
     NativePortBusyError,
     NativeStatusQuery,
@@ -515,7 +516,10 @@ class NormalWatchTests(unittest.IsolatedAsyncioTestCase):
                 opened.assert_not_called()
                 tasks.create_task(gateway())
                 await run(parser.parse_args(args), stdout=StringIO())
-            bridge.normal.assert_called_once_with(select_mode=False)
+            bridge.normal.assert_called_once_with(
+                select_mode=False,
+                role=ClientRole.CLI,
+            )
             bridge.stream.assert_not_called()
 
     async def test_cli_autodiscovers_without_an_address_list(self) -> None:
@@ -550,7 +554,10 @@ class NormalWatchTests(unittest.IsolatedAsyncioTestCase):
                 opened.assert_not_called()
                 tasks.create_task(gateway())
                 assert await run(parser.parse_args(args), stdout=output) == 0
-            bridge.normal.assert_called_once_with(select_mode=False)
+            bridge.normal.assert_called_once_with(
+                select_mode=False,
+                role=ClientRole.CLI,
+            )
             bridge.stream.assert_not_called()
         identity_event, summary = map(json.loads, output.getvalue().splitlines())
         assert identity_event["native_identity"]["product_number"] == 200003

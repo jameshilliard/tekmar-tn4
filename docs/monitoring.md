@@ -1,5 +1,34 @@
 # Monitor device and gateway state
 
+## Clients sharing the gateway
+
+With custom firmware advertising `BridgeFeature.CLIENT_PRESENCE`, a Normal
+session automatically announces a new random connection ID. This works with
+a transparent bridge that broadcasts the gateway's output to every client;
+clients do not need to see one another's writes.
+
+```python
+async with bridge.normal(select_mode=False) as client:
+    if client.clients is not None:
+        async for peers in client.clients.updates():
+            for peer in peers:
+                print(f"{peer.session_id:016x}", peer.role, peer.version, peer.local)
+```
+
+Use `client.clients.snapshot()` for a single view. The first view can be
+empty until the gateway echoes the join. Each `LinkClient` carries a role
+(`ClientRole` or another nonzero code), Python package version and local
+receive time (`last_seen`, Unix seconds). The local entry is marked
+`local=True`. The roster tracks the 256 most recently heard sessions;
+an orderly close announces departure, and silent peers expire in 90 seconds.
+Reconnecting creates a new ID and a new roster. No host or user names are
+sent. Older clients, vendor mode, Raw and ROM ISP do not participate.
+
+This is discovery, not access control or a write lock. Designate one writer
+for shared settings and one updater. Replies, trace configuration and mode
+changes still share a physical link. See the
+[wire exchange](https://github.com/jameshilliard/tekmar-tn4-firmware/blob/master/docs/tpck-bridge.md#shared-uart-clients).
+
 ## Device presence
 
 `tekmar-tn4 presence --tcp HOST:PORT` reads the custom gateway's Normal-mode

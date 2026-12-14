@@ -16,6 +16,7 @@ from .block_cache import (
 )
 from .bridge import BridgeClient
 from .client import TekmarTn4Client
+from .client_presence import ClientPresence, LinkClient
 from .constants import (
     DEFAULT_BAUDRATE,
     DEVICE_FEATURES,
@@ -236,6 +237,7 @@ from .presence import (
     PresenceSnapshot,
     PresenceStats,
 )
+from .protocol.bridge import ClientRole
 from .protocol.packet import (
     TYPE_DISPLAY,
     TYPE_GENERAL,
@@ -537,6 +539,8 @@ __all__ = [
     "CachedStatus",
     "CaptureGap",
     "CaptureRecord",
+    "ClientPresence",
+    "ClientRole",
     "ClimateChange",
     "ClimateWatchResult",
     "ClockReport",
@@ -611,6 +615,7 @@ __all__ = [
     "IoType",
     "LineBroadcast",
     "LineReportKind",
+    "LinkClient",
     "LinkServiceTiming",
     "LocalScheduleOverride",
     "LoopAssignment",

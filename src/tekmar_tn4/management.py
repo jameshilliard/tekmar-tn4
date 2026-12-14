@@ -52,6 +52,7 @@ from .normal_trace import (
     NormalTraceState,
 )
 from .presence import NORMAL_PRESENCE_METHOD, DeviceDirectory
+from .protocol.bridge import CLIENT_PRESENCE_METHOD, ENTER_UPDATE_METHOD, MODE_METHOD
 from .protocol.tn4.message import Tn4Address, Tn4Targets
 from .protocol.tn4.payloads.codec import require_type
 from .protocol.tn4.payloads.line import (
@@ -202,14 +203,15 @@ class BridgeFeature(IntFlag):
     NORMAL_BLOCK_CACHE = 1 << 17
     NORMAL_PRESENCE = 1 << 18
     NORMAL_STATUS_CACHE = 1 << 19
+    CLIENT_PRESENCE = 1 << 20
 
 
 class BridgeMethod(IntEnum):
     CAPABILITIES = 0x544BF001
-    MODE = 0x544BF002
+    MODE = MODE_METHOD
     STATS = 0x544BF003
     BUILD = 0x544BF004
-    ENTER_UPDATE = 0x544BF005
+    ENTER_UPDATE = ENTER_UPDATE_METHOD
     ERROR = 0x544BF006
     PANEL = 0x544BF007
     LED_TEST = 0x544BF008
@@ -230,6 +232,7 @@ class BridgeMethod(IntEnum):
     NORMAL_BLOCK_CACHE = NORMAL_BLOCK_CACHE_METHOD
     NORMAL_PRESENCE = NORMAL_PRESENCE_METHOD
     NORMAL_STATUS_CACHE = NORMAL_STATUS_CACHE_METHOD
+    CLIENT_PRESENCE = CLIENT_PRESENCE_METHOD
 
 
 _PORT_OPERATIONS = frozenset(

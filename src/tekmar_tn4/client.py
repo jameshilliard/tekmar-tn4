@@ -70,6 +70,7 @@ if TYPE_CHECKING:
     )
     from types import TracebackType
 
+    from .client_presence import ClientPresence
     from .protocol.packet import Packet
     from .session import ReportSubscription
     from .transport import PacketTransport
@@ -149,6 +150,11 @@ class TekmarTn4Client:
     def is_open(self) -> bool:
         """Return whether the underlying transport is open."""
         return self.transport.is_open
+
+    @property
+    def clients(self) -> ClientPresence | None:
+        """Cooperating clients sharing this Normal session's gateway, if supported."""
+        return self.session.clients
 
     async def __aenter__(self) -> Self:
         await self.open()

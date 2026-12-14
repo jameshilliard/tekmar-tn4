@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 from tekmar_tn4 import (
     BridgeClient,
     BridgeManagement,
+    ClientRole,
     ConnectionClosedError,
     GatewayTraceGap,
     InvalidCapture,
@@ -280,7 +281,10 @@ class PeerCaptureTests(unittest.IsolatedAsyncioTestCase):
                     )
                     == 0
                 )
-            bridge.normal.assert_called_once_with(select_mode=False)
+            bridge.normal.assert_called_once_with(
+                select_mode=False,
+                role=ClientRole.CLI,
+            )
             bridge.stream.assert_not_called()
         gap, frame = map(json.loads, output.getvalue().splitlines())
         assert gap == {"gateway_trace_records_dropped": 3, "ports": [2, 4]}

@@ -396,6 +396,9 @@ class FirmwareInteropTests(unittest.IsolatedAsyncioTestCase):
             assert await bridge.firmware_info() == expected
             async with bridge.normal(select_mode=False) as client:
                 assert await BridgeManagement(client).firmware_info() == expected
+                assert client.clients is not None
+                (peer,) = client.clients.snapshot()
+                assert peer.local and peer.version
 
     async def test_controller_reopens_endpoint_and_reseeds(self) -> None:
         async with _emulated_endpoint(()) as endpoint:
@@ -1218,8 +1221,14 @@ class FirmwareInteropTests(unittest.IsolatedAsyncioTestCase):
             assert sample.value.dehumidify_target_raw == 57
 
     async def test_dual_selector_humidity_read(self) -> None:
-        script = ((3, "32200009 23 00000800 20000000", ("32323146 00002b341255",)),)
+        # Seed identity so a newly observed thermostat does not start a
+        # background block-zero probe while the host closes the UART.
+        script = (
+            _block(3, "23 10000000", "0000", "6e723149 00003f 8e9a01 c60402"),
+            (3, "32200009 23 00000800 20000000", ("32323146 00002b341255",)),
+        )
         async with _gateway(script) as manager:
+            await manager.read_block(3, Tn4BlockQuery(_THERMOSTAT, 0))
             direct = await manager.read_status(
                 3,
                 NativeStatusQuery.humidity_for_node(

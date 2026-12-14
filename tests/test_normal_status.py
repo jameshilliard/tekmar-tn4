@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 from tekmar_tn4 import (
     BridgeClient,
     BridgeManagement,
+    ClientRole,
     FailureReason,
     NativeStatusQuery,
     ProtocolError,
@@ -287,7 +288,10 @@ class NormalStatusTests(unittest.IsolatedAsyncioTestCase):
                     await run(parser.parse_args([*args, "--ack"]), stdout=out)
                 opened.assert_not_called()
                 assert await run(parser.parse_args(args), stdout=out) == 0
-            bridge.normal.assert_called_once_with(select_mode=False)
+            bridge.normal.assert_called_once_with(
+                select_mode=False,
+                role=ClientRole.CLI,
+            )
             bridge.stream.assert_not_called()
         assert (
             json.loads(out.getvalue())["status_read"]["reports"][0]["body"]
