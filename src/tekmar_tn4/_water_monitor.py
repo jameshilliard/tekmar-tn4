@@ -267,7 +267,7 @@ class WaterMonitor:
             return changed
         if (
             not isinstance(record, Tn4Frame)
-            or not record.usable_for_state
+            or not (record.usable_for_state or record.from_cache)
             or record.message_id not in _TRACKED
         ):
             return False

@@ -118,6 +118,10 @@ class ScheduleBook:
         slot = status.schedule_id
         old = self.signals.get(slot)
         self.signals[slot] = ScheduleSignal(status, frame)
+        # A retained announcement can predate a subsequently confirmed table.
+        # It describes a past transition, not a new change to the binding.
+        if frame.from_cache:
+            return old is None or old.frame.message.payload != frame.message.payload
         if old is not None and old.status.role_flags == status.role_flags:
             return old.frame.message.payload != frame.message.payload
         changed = status.ownership_changed

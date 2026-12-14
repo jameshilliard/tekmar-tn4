@@ -502,6 +502,8 @@ class Tn4Frame:
     capture_index: int = field(default=0, kw_only=True, compare=False, repr=False)
     # Base captures and synthesized frames do not carry these observations.
     rx_flags: RxFlag | None = field(default=None, kw_only=True, compare=False)
+    # A normalized directory observation has no physical capture or wire timing.
+    from_cache: bool = field(default=False, kw_only=True, repr=False)
     message: Tn4Message = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -509,8 +511,10 @@ class Tn4Frame:
 
     @property
     def usable_for_state(self) -> bool:
-        """Exclude timing faults, local echoes and unknown flags regardless of ACK."""
-        return self.rx_flags is None or not (int(self.rx_flags) & ~int(RxFlag.ACK))
+        """Only usable live observations can supply readback or edit evidence."""
+        return not self.from_cache and (
+            self.rx_flags is None or not (int(self.rx_flags) & ~int(RxFlag.ACK))
+        )
 
     def same_block_report(self, other: Tn4Frame) -> bool:
         """Compare usable peer report bytes and physical port, not capture metadata."""

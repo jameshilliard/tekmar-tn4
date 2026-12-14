@@ -133,6 +133,44 @@ merged per key. Identical reports refresh the MCU timestamp silently; read
 the directory again for its current timestamp. A cache hit is not a fresh
 device read or a command confirmation.
 
+### Rebuild device state without trace
+
+Use one `Tn4Cache` per gateway connection. Consume both watchers concurrently;
+their snapshots can arrive in either order. Each call returns the paths to
+redisplay. The two directories are independent, not an atomic snapshot.
+
+```python
+import asyncio
+from tekmar_tn4 import Tn4Cache
+
+cache = Tn4Cache()
+
+async def follow(watcher, apply):
+    async with watcher() as events:
+        async for event in events:
+            for path in apply(event):
+                redisplay(path, cache.state)
+
+async with asyncio.TaskGroup() as tasks:
+    tasks.create_task(follow(manager.watch_block_cache, cache.apply_blocks))
+    tasks.create_task(follow(manager.watch_status_cache, cache.apply_status))
+```
+
+Call `cache.forget(path)` for each retired presence path. `cache.state` uses
+the same typed accessors as live `Tn4State`, including separate heating and
+cooling channels. `cache.blocks` and `cache.operating` retain the directory
+rows; suspect and pre-return samples are excluded from the derived view.
+Frames marked `from_cache` are normalized, not captures or edit baselines.
+Block times are unknown (zero); operating times have one-second resolution.
+Same-second ties are deterministic, not guaranteed capture order.
+
+For thermostats, `climate.room_temperature_f` prefers operating telemetry
+over the onboard room input. `climate.heat_stage1_active` prefers a local
+W1 relay labeled by I/O discovery on the 532 or 553, not heat demand.
+The original sensor and relay block readings remain independently available.
+
+### Directory details
+
 For I/O, `row.io_report` and `row.decoded` include the last compatible
 discovery label and channel count when retained. `row.message` still
 contains only the most recent report, including any wire extension.

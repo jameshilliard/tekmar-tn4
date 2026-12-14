@@ -15,6 +15,7 @@ from .block_cache import (
     SlotChange,
 )
 from .bridge import BridgeClient
+from .cache import Tn4Cache
 from .client import TekmarTn4Client
 from .client_presence import ClientPresence, LinkClient
 from .constants import (
@@ -819,6 +820,7 @@ __all__ = [
     "ThermostatTargetChange",
     "Tn4Address",
     "Tn4BlockQuery",
+    "Tn4Cache",
     "Tn4Frame",
     "Tn4Message",
     "Tn4Path",

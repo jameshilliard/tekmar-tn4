@@ -51,6 +51,7 @@ from tekmar_tn4.protocol.tn4 import (
     TruncatedPayload,
 )
 from tekmar_tn4.protocol.tn4.payloads import BLOCK_SELECTORS
+from tekmar_tn4.protocol.tn4.payloads.catalog import FcMessage
 from tekmar_tn4.protocol.tn4.payloads.climate import (
     AIR_GROUP_CONFIG,
     AIR_MASTER,
@@ -63,11 +64,21 @@ from tekmar_tn4.protocol.tn4.payloads.climate import (
     ThermostatConfiguration,
 )
 from tekmar_tn4.protocol.tn4.payloads.faults import NetworkFault
-from tekmar_tn4.protocol.tn4.payloads.io import IoEndpoint
+from tekmar_tn4.protocol.tn4.payloads.io import IoEndpoint, IoType
 from tekmar_tn4.protocol.tn4.payloads.layouts import MULTI_WEEK, OperatingPolicyBlock
-from tekmar_tn4.protocol.tn4.payloads.line import GroupReport, LineReportKind
+from tekmar_tn4.protocol.tn4.payloads.line import (
+    GroupReport,
+    LineReportKind,
+    ModeSyncMessage,
+)
+from tekmar_tn4.protocol.tn4.payloads.observations import FieldPayload
 from tekmar_tn4.protocol.tn4.payloads.schedules import SCHEDULE_STATUS
-from tekmar_tn4.protocol.tn4.payloads.sensors import SENSOR_BLOCKS, ThermostatSensors
+from tekmar_tn4.protocol.tn4.payloads.sensors import (
+    SENSOR_BLOCKS,
+    SensorRole,
+    SensorSlot,
+    ThermostatSensors,
+)
 from tekmar_tn4.protocol.tn4.payloads.setpoint import SETPOINT_STATUS
 from tekmar_tn4.protocol.tn4.payloads.snowmelt import SNOW_REPORT
 from tekmar_tn4.protocol.tn4.payloads.thermostat import (
@@ -94,6 +105,7 @@ if TYPE_CHECKING:
         AirGroupConfiguration,
         AirReading,
     )
+    from tekmar_tn4.protocol.tn4.payloads.io import IoReport
     from tekmar_tn4.protocol.tn4.payloads.line import LineValue
     from tekmar_tn4.raw import CaptureRecord
     from tekmar_tn4.water_topology import WaterSystem
@@ -208,12 +220,39 @@ class NativeClimate:
     air_timestamp_ms: int | None = field(compare=False)
     air_group_configuration: AirGroupConfiguration | None = None
     air_channels: NativeAirChannels | None = None
+    w1: IoReport | None = None
+
+    @property
+    def room_temperature_f(self) -> float | None:
+        """Prefer air telemetry. A sole unambiguous onboard room input is a fallback."""
+        if self.air is not None:
+            for reading in (self.air.heat, self.air.cool):
+                if reading is not None and reading.temperature_f is not None:
+                    return reading.temperature_f
+        rooms = [s for s in self.sensors.inputs if s.status_role is SensorRole.ROOM]
+        if (
+            len(rooms) == 1
+            and rooms[0].slot is SensorSlot.ONBOARD
+            and not rooms[0].conflict
+        ):
+            return rooms[0].current_f
+        return None
+
+    @property
+    def heat_stage1_active(self) -> bool | None:
+        """Prefer the identified local relay, not thermostat demand."""
+        if self.w1 is not None:
+            return self.w1.active
+        relay = self.equipment.relay_status
+        level = relay.value.heat_stage1 if relay else None
+        return bool(level) if level is not None and level in range(101) else None
 
 
 @dataclass(slots=True)
 class _Peer:
     identity: DeviceIdentity | None = None
     fault: NativeFaultReport | None = None
+    grouped: dict[tuple[int, int], Tn4Frame] = field(default_factory=dict)
     line: dict[tuple[LineReportKind, int | None], NativeLineReport] = field(
         default_factory=dict,
     )
@@ -230,6 +269,20 @@ class _Peer:
     setpoint: SetpointBook = field(default_factory=SetpointBook)
     plant: PlantRegisterBook = field(default_factory=PlantRegisterBook)
     io: dict[IoEndpoint, IoBook] = field(default_factory=dict)
+
+    def _w1(self, path: Tn4Path, model: str) -> IoReport | None:
+        book = self.io.get(IoEndpoint(path.subnet, path.node))
+        if not book or model not in {"532", "553"}:
+            return None
+        for channel in book.channels:
+            sample = channel.sample
+            if (
+                sample.channel == 0
+                and sample.kind is IoType.RELAY
+                and (sample.label_text or "").strip().upper() == "W1"
+            ):
+                return sample
+        return None
 
     def climate(self, path: Tn4Path) -> NativeClimate | None:
         identity = self.identity
@@ -257,6 +310,7 @@ class _Peer:
             self.air_frame.timestamp_ms if self.air_frame else None,
             self.air_group_configuration,
             self.air_channels,
+            self._w1(path, product.model),
         )
 
 
@@ -636,6 +690,11 @@ class Tn4State:
         """Return the last observed report. SETPOINT_GROUP requires its wire group."""
         return peer.line.get((kind, group)) if (peer := self._peers.get(path)) else None
 
+    def group_reports_for(self, path: Tn4Path) -> tuple[Tn4Frame, ...]:
+        """Mode synchronization by group and FC member/master reports by subnet."""
+        peer = self._peers.get(path)
+        return tuple(peer.grouped[k] for k in sorted(peer.grouped)) if peer else ()
+
     def line_reports_for(self, path: Tn4Path) -> tuple[NativeLineReport, ...]:
         if peer := self._peers.get(path):
             return tuple(peer.line[key] for key in sorted(peer.line))
@@ -764,7 +823,12 @@ class Tn4State:
         peer.calendar.invalidate_update((block, selector))
         return (target,)
 
-    def _source_report(self, path: Tn4Path, record: Tn4Frame) -> bool | None:
+    def _source_report(
+        self,
+        path: Tn4Path,
+        record: Tn4Frame,
+        io: IoReport | None,
+    ) -> bool | None:
         if (value := record.line_value) is not None:
             peer = self._peers[path]
             report = NativeLineReport(
@@ -778,6 +842,16 @@ class Tn4State:
             peer.line[key] = report
             return previous != report
         observed = record.message.observation
+        if record.message_id in (
+            ModeSyncMessage.REPORT,
+            FcMessage.MEMBER,
+            FcMessage.MASTER,
+        ) and isinstance(observed, FieldPayload):
+            reports = self._peers[path].grouped
+            selector = record.message_id, record.message.payload[0]
+            prior = reports.get(selector)
+            reports[selector] = record
+            return prior is None or prior.message.payload != record.message.payload
         if isinstance(observed, ReportObservation) and isinstance(
             observed.value,
             NetworkFault,
@@ -791,7 +865,7 @@ class Tn4State:
                 record,
             )
             return before != peer.fault
-        if (sample := record.io_report) is not None:
+        if (sample := io or record.io_report) is not None:
             peer = self._peers[path]
             book = peer.io.setdefault(sample.endpoint, IoBook(sample.endpoint))
             return book.observe(sample, record)
@@ -825,6 +899,24 @@ class Tn4State:
             return changed
         if not isinstance(record, Tn4Frame) or not record.usable_for_state:
             return ()
+        return self._report(record)
+
+    def restore(
+        self,
+        record: Tn4Frame,
+        *,
+        io: IoReport | None = None,
+    ) -> tuple[Tn4Path, ...]:
+        """Apply a retained report with optional separately retained I/O metadata."""
+        if not record.from_cache or record.message_id in (BLOCK_UPDATE, TAKING_ADDRESS):
+            return ()
+        return self._report(record, io)
+
+    def _report(
+        self,
+        record: Tn4Frame,
+        io: IoReport | None = None,
+    ) -> tuple[Tn4Path, ...]:
         if record.message_id == BLOCK_UPDATE:
             return self._configuration_update(record)
         path = Tn4Path.from_frame(record)
@@ -845,7 +937,7 @@ class Tn4State:
         changed_water = self._water.observe(record)
         if changed_water and record.message_id == MASTER_PRESENT:
             self._unanswered_master_ports.discard(path.port)
-        if (source_changed := self._source_report(path, record)) is not None:
+        if (source_changed := self._source_report(path, record, io)) is not None:
             return (path,) if source_changed or changed_water else ()
         if record.message_id == BLOCK_REPORT:
             return (path,) if self._block(path, record) or changed_water else ()

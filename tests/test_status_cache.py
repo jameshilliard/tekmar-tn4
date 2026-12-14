@@ -140,6 +140,10 @@ class TestStatusCache(IsolatedAsyncioTestCase):
             "1f03 013102031d",
             "f501 01020304000000000000010000",
             "0303 010203",
+            "ef02 01",
+            "ff02 021e00ff",
+            "3703 50",
+            "7f03 07",
         ):
             with self.subTest(record=record):
                 row = StatusCache.decode_delta(head + bytes.fromhex(record))
@@ -151,6 +155,7 @@ class TestStatusCache(IsolatedAsyncioTestCase):
             "1f03 0131",
             "f501 01020304",
             "2f03 010203",
+            "ff02 021e",
         ):
             with self.subTest(record=record), self.assertRaises(ProtocolError):
                 StatusCache.decode_delta(head + bytes.fromhex(record))

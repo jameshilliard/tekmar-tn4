@@ -12,10 +12,10 @@ from .devices.state import Tn4Path
 from .exceptions import ProtocolError
 from .protocol.tn4.message import Tn4Message
 from .protocol.tn4.payloads.io import IO_CHANGE, IO_REPLY, IoReport
-from .protocol.tn4.payloads.line import ACCESS_STATUS, GatewayAccess
+from .protocol.tn4.payloads.line import ACCESS_STATUS, GatewayAccess, LineReportKind
 from .protocol.tn4.payloads.observations import TruncatedPayload
 from .protocol.tn4.payloads.snowmelt import SNOW_REPORT, SnowmeltAddress
-from .protocol.tn4.payloads.water import MASTER_PRESENT
+from .protocol.tn4.payloads.water import BOILER_MAXIMUM, MASTER_PRESENT, WATER_CYCLE
 from .protocol.tn4.queries import StatusRequest
 
 if TYPE_CHECKING:
@@ -38,6 +38,10 @@ _PAIR_BYTES = 5
 _MASTER_LOOP_SLOTS = 8
 _REPORT_IDS = frozenset(k.reply_id for k in StatusRequest) | {
     IO_CHANGE,
+    LineReportKind.NETWORK_LOCK,
+    LineReportKind.SCENE,
+    BOILER_MAXIMUM,
+    WATER_CYCLE,
     0x173,
     0x20F,
     0x22F,
