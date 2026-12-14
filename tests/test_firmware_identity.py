@@ -86,13 +86,16 @@ class FirmwareIdentityTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_corrupt_isp_data_is_never_acknowledged(self) -> None:
         wire = AsyncMock(spec=Wire)
-        wire.line.return_value = b"M"  # correct first count, truncated body
+        wire.line.side_effect = [
+            b"R 256 52",
+            b"M",
+        ]  # correct first count, truncated body
         with self.assertRaisesRegex(ProtocolError, "invalid ISP"):
             await read_memory(wire, 256, 52)
         wire.write.assert_awaited_once_with(b"R 256 52\r\n")
         wire.reset_mock()
         line = binascii.b2a_uu(bytes(4)).rstrip(b"\n")
-        wire.line.return_value = line
+        wire.line.side_effect = [b"R 256 4", line]
         wire.expect.side_effect = [None, ProtocolError("bad checksum")]
         with self.assertRaisesRegex(ProtocolError, "checksum"):
             await read_memory(wire, 256, 4)

@@ -56,6 +56,18 @@ a read-only SRAM helper returns the SHA-256 of its entire application
 including the first 64 physical flash bytes. Recognized stock does not
 require transferring a backup across the UART.
 
+### Shared serial links
+
+Give **one** updater exclusive use of the UART, including through a TCP
+bridge. Before probing an idle ROM the installer listens for unsolicited ISP
+traffic. It keeps ROM echo on and checks each command, encoded data line,
+checksum and read acknowledgement before proceeding. A mismatch aborts the
+transfer. Echoes do not replace success codes or flash verification.
+
+A silent interval does not establish ownership: two simultaneous probes
+or identical commands can still collide. Normal-mode client announcements
+are advisory and unavailable once the gateway enters ROM.
+
 ### What gets written
 
 - On first installation, the installer verifies that the additional flash

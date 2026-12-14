@@ -18,10 +18,21 @@ _UU_BIAS = 32
 _UU_MAX_CHAR = 96
 _UU_LINE = 45
 _UU_BLOCK = _UU_LINE * 20
+_PROBE_WINDOW = 0.4
+_LISTEN_BYTES = 256
+
+
+async def _send_line(wire: Wire, data: bytes) -> None:
+    """Pace each transfer by its exact ROM echo, never by an estimated delay."""
+    await wire.write(data + b"\r\n")
+    async with asyncio.timeout(5):
+        if await wire.line() != data:
+            msg = "ISP echo mismatch; stopping transfer"
+            raise ProtocolError(msg)
 
 
 async def command(wire: Wire, text: str) -> None:
-    await wire.write(text.encode("ascii") + b"\r\n")
+    await _send_line(wire, text.encode("ascii"))
     await wire.expect(b"0")
 
 
@@ -32,10 +43,9 @@ async def synchronize(wire: Wire) -> None:
 
 
 async def finish_sync(wire: Wire) -> None:
-    for text, ack in ((b"Synchronized", b"OK"), (_CLOCK, b"OK"), (b"A 0", b"0")):
-        await wire.write(text + b"\r\n")
-        await wire.expect(text)
-        await wire.expect(ack)
+    for text in (b"Synchronized", _CLOCK):
+        await _send_line(wire, text)
+        await wire.expect(b"OK")
     await command(wire, "J")
     await wire.expect(str(PART).encode())
 
@@ -56,11 +66,38 @@ async def _probe_line(wire: Wire) -> bytes | None:
     return None
 
 
+async def _link_active(wire: Wire) -> bool:
+    """Avoid probing through another host's ROM transfer on a shared UART."""
+    data = bytearray()
+    try:
+        async with asyncio.timeout(_PROBE_WINDOW):
+            while True:
+                chunk = await wire.reader.read(_LISTEN_BYTES)
+                if not chunk:
+                    msg = "gateway disconnected during identification"
+                    raise ConnectionClosedError(msg)
+                data.extend(chunk)
+                # A reader may join halfway through a binary frame.
+                if not data.isascii() or any(
+                    c not in b"\r\n" and c < ord(" ") for c in data
+                ):
+                    return True
+                if b"\n" in data or len(data) >= _LISTEN_BYTES:
+                    break
+    except TimeoutError:
+        if not data:
+            return False
+    msg = "unsolicited ISP traffic; wait for the active programmer to finish"
+    raise ProtocolError(msg)
+
+
 async def rom_ready(wire: Wire) -> bool:
     """Identify a fresh or synchronized ROM without unlocking it."""
+    if await _link_active(wire):
+        return False
     await wire.write(b"?")
     try:
-        async with asyncio.timeout(0.4):
+        async with asyncio.timeout(_PROBE_WINDOW):
             banner = await _probe_line(wire)
     except TimeoutError:
         pass
@@ -75,7 +112,7 @@ async def rom_ready(wire: Wire) -> bool:
     # '?' is not an ISP command; J is the read-only part identification.
     await wire.write(b"\r\nJ\r\n")
     try:
-        async with asyncio.timeout(0.4):
+        async with asyncio.timeout(_PROBE_WINDOW):
             row = await _probe_line(wire)
     except TimeoutError:
         return False
@@ -94,12 +131,12 @@ async def rom_ready(wire: Wire) -> bool:
             msg = "no ISP part identification status"
             raise ProtocolError(msg)
         await wire.expect(str(PART).encode())
-        await wire.write(b"A 0\r\n")
+        await wire.write(b"A 1\r\n")
         reply = await wire.line()
-        if reply == b"A 0":
+        if reply == b"A 1":
             reply = await wire.line()
         if reply != b"0":
-            msg = "cannot establish echo-off ISP session"
+            msg = "cannot establish echo-on ISP session"
             raise ProtocolError(msg)
         await command(wire, "J")
         await wire.expect(str(PART).encode())
@@ -113,8 +150,7 @@ async def read_memory(wire: Wire, address: int, size: int) -> bytes:
         count = min(size - offset, _UU_BLOCK)
         block = bytearray()
         async with asyncio.timeout(5):
-            await wire.write(f"R {address + offset} {count}\r\n".encode("ascii"))
-            await wire.expect(b"0")
+            await command(wire, f"R {address + offset} {count}")
             while len(block) < count:
                 line = await wire.line()
                 n = min(count - len(block), _UU_LINE)
@@ -131,7 +167,7 @@ async def read_memory(wire: Wire, address: int, size: int) -> bytes:
                     binascii.a2b_uu(bytes([_UU_BIAS + 3 * groups]) + line[1:])[:n],
                 )
             await wire.expect(str(sum(block)).encode("ascii"))
-            await wire.write(b"OK\r\n")
+            await _send_line(wire, b"OK")
         result.extend(block)
     return bytes(result)
 
@@ -142,9 +178,6 @@ async def write_ram(wire: Wire, address: int, page: bytes) -> None:
         block = page[start : start + _UU_BLOCK]
         for offset in range(0, len(block), _UU_LINE):
             line = binascii.b2a_uu(block[offset : offset + _UU_LINE], backtick=True)
-            uu = line.rstrip(b"\n") + b"\r\n"
-            await wire.write(uu)
-            # drain() does not mean the ROM drained its input FIFO.
-            await asyncio.sleep(len(uu) * 10 / wire.baudrate + 0.002)
-        await wire.write(str(sum(block)).encode() + b"\r\n")
+            await _send_line(wire, line.rstrip(b"\n"))
+        await _send_line(wire, str(sum(block)).encode())
         await wire.expect(b"OK")

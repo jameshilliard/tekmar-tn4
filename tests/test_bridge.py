@@ -1366,12 +1366,11 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         for expected, ack in (
             (b"Synchronized", b"OK"),
             (b"12000", b"OK"),
-            (b"A 0", b"0"),
         ):
             assert await reader.readline() == expected + b"\r\n"
             writer.write(expected + b"\r\n" + ack + b"\r\n")
         assert await reader.readline() == b"J\r\n"
-        writer.write(f"0\r\n{part}\r\n".encode())
+        writer.write(f"J\r\n0\r\n{part}\r\n".encode())
 
     async def app_revision(
         self,
@@ -1649,11 +1648,12 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         writer: asyncio.StreamWriter,
         data: bytes,
     ) -> None:
-        writer.write(b"0\r\n")
+        writer.write(b"R 256 52\r\n0\r\n")
         for i in range(0, len(data), 45):
             writer.write(binascii.b2a_uu(data[i : i + 45]).rstrip(b"\n") + b"\r\n")
         writer.write(f"{sum(data)}\r\n".encode())
         assert await reader.readline() == b"OK\r\n"
+        writer.write(b"OK\r\n")
 
     async def test_wrong_target_same_revision_never_hands_off_or_unlocks(self) -> None:
         for model, profile in ((485, 2), (482, 99)):

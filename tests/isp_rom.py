@@ -36,13 +36,12 @@ class ReadOnlyRom:
         for cmd, status in (
             (b"Synchronized", b"OK"),
             (b"12000", b"OK"),
-            (b"A 0", b"0"),
         ):
             assert await reader.readline() == cmd + b"\r\n"
             writer.write(cmd + b"\r\n" + status + b"\r\n")
         assert await reader.readline() == b"J\r\n"
         part = self.part + (1 if self.jobs and self.fail == "handoff" else 0)
-        writer.write(f"0\r\n{part}\r\n".encode())
+        writer.write(f"J\r\n0\r\n{part}\r\n".encode())
 
     def _read(self, address: int, size: int) -> bytes:
         if address < FLASH_SIZE:
@@ -99,6 +98,7 @@ class ReadOnlyRom:
         await self._sync(reader, writer)
         unlocked = False
         while row := await reader.readline():
+            writer.write(row)
             op, *params = row.split()
             if op == b"R":
                 address, n = map(int, params)
@@ -114,6 +114,7 @@ class ReadOnlyRom:
                     )
                 writer.write(f"{sum(data)}\r\n".encode())
                 assert await reader.readline() == b"OK\r\n"
+                writer.write(b"OK\r\n")
             elif op == b"W":
                 address, n = map(int, params)
                 assert self._allow_upload(address, n)
@@ -123,10 +124,12 @@ class ReadOnlyRom:
                     block = bytearray()
                     length = min(900, n - len(buf))
                     while len(block) < length:
-                        block.extend(binascii.a2b_uu(await reader.readline()))
+                        line = await reader.readline()
+                        writer.write(line)
+                        block.extend(binascii.a2b_uu(line))
                     assert len(block) == length
                     assert await reader.readline() == f"{sum(block)}\r\n".encode()
-                    writer.write(b"OK\r\n")
+                    writer.write(f"{sum(block)}\r\nOK\r\n".encode())
                     buf.extend(block)
                 self.memory[address] = bytes(buf)
             elif row == b"U 23130\r\n":

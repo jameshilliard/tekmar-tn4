@@ -158,7 +158,7 @@ async def _provision(
         raise UnknownFirmwareError(msg) from err
     # The physical hash inspector returns to a fresh, locked ROM session.
     await command(wire, "U 23130")
-    await wire.write(b"G 0 A\r\n")
+    await command(wire, "G 0 A")
     return bundle, changed
 
 
