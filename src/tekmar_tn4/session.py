@@ -21,7 +21,14 @@ from .exceptions import (
     ProtocolError,
     ReportOverflowError,
 )
-from .protocol.bridge import CLIENT_PRESENCE_METHOD, ENTER_UPDATE_METHOD, MODE_METHOD
+from .protocol.bridge import (
+    CLIENT_PRESENCE_METHOD,
+    ENTER_UPDATE_METHOD,
+    MODE_METHOD,
+    UPDATE_SESSION_METHOD,
+    UpdatePhase,
+    UpdateSession,
+)
 from .protocol.packet import TYPE_TRPC
 from .protocol.trpc import (
     AddressFields,
@@ -929,6 +936,11 @@ class TekmarTn4Session:
             and message.service is TrpcService.RESPONSE_UPDATE
             and (
                 message.method_id == ENTER_UPDATE_METHOD
+                or (
+                    message.method_id == UPDATE_SESSION_METHOD
+                    and (notice := UpdateSession.decode(message.extra)) is not None
+                    and notice.phase is UpdatePhase.ACQUIRE
+                )
                 or (
                     message.method_id == MODE_METHOD
                     and message.extra.startswith(b"\x01")

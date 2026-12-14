@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, call
 
-from tekmar_tn4 import ProtocolError
+from tekmar_tn4 import ProtocolError, UpdateInProgressError
 from tekmar_tn4._isp_io import PART, command, read_memory, rom_ready, write_ram
 from tekmar_tn4._wire import Wire
 
@@ -24,7 +24,7 @@ class EchoTests(IsolatedAsyncioTestCase):
             wire = AsyncMock(spec=Wire)
             wire.reader = asyncio.StreamReader()
             wire.reader.feed_data(data)
-            with self.assertRaisesRegex(ProtocolError, "unsolicited ISP"):
+            with self.assertRaisesRegex(UpdateInProgressError, "unsolicited ISP"):
                 await rom_ready(wire)
             wire.write.assert_not_awaited()
 

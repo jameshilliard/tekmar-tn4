@@ -26,12 +26,14 @@ from ._isp_identity import (
 from ._isp_io import command, rom_ready, synchronize
 from ._isp_program import program_if_needed
 from .bridge import BridgeClient
+from .client_presence import new_session_id
 from .exceptions import (
     FirmwareImageUnavailableError,
+    PeerFirmwareError,
     ProtocolError,
     UnknownFirmwareError,
 )
-from .management import decode_firmware_info
+from .management import BridgeFeature, decode_firmware_info
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -90,9 +92,14 @@ async def install_firmware(
     if (confirm_target is not None or rewrite) and not from_rom:
         msg = "explicit target confirmation or rewrite requires --from-rom"
         raise ProtocolError(msg)
+    owner = None
     async with endpoint.connect() as wire:
         running_bundle = None
-        if not await rom_ready(wire):
+        if await rom_ready(wire):
+            if wire.updates.following:
+                msg = "another updater left the gateway in ISP; use exclusive recovery"
+                raise ProtocolError(msg)
+        else:
             if from_rom:
                 msg = "no confirmed LPC2146 ROM on the selected endpoint"
                 raise ProtocolError(msg)
@@ -111,7 +118,13 @@ async def install_firmware(
             )
             if info == running_bundle.info and caps.ports == target.ports:
                 return False
-            await bridge.enter_update_mode()
+            if wire.updates.following:
+                msg = "another client installed a different build; replacement deferred"
+                raise PeerFirmwareError(msg)
+            if caps.features & BridgeFeature.UPDATE_SESSION:
+                owner = await bridge.acquire_update()
+            else:
+                await bridge.enter_update_mode()
             await asyncio.sleep(0.1)
             await synchronize(wire)
         bundle, changed = await _provision(
@@ -123,7 +136,7 @@ async def install_firmware(
             backup_dir=backup_dir,
         )
         await asyncio.sleep(0.15)
-    await _verify_boot(endpoint, bundle)
+    await _verify_boot(endpoint, bundle, owner)
     return changed
 
 
@@ -167,6 +180,9 @@ async def provision_if_rom(endpoint: GatewayEndpoint) -> bool:
     async with endpoint.connect() as wire:
         if not await rom_ready(wire):
             return False
+        if wire.updates.following:
+            msg = "another updater left the gateway in ISP; use exclusive recovery"
+            raise ProtocolError(msg)
         bundle, changed = await _provision(wire)
         await asyncio.sleep(0.15)
     await _verify_boot(endpoint, bundle)
@@ -185,12 +201,16 @@ async def backup_firmware(
         return await backup_flash(wire, directory)
 
 
-async def _verify_boot(endpoint: GatewayEndpoint, bundle: FirmwareBundle) -> None:
+async def _verify_boot(
+    endpoint: GatewayEndpoint,
+    bundle: FirmwareBundle,
+    owner: int | None = None,
+) -> None:
     # Recovery hashes flash on the crystal clock before starting the UART.
     # Only repeat read-only identification, never the preceding Go command.
     async with asyncio.timeout(15):
         while True:
-            async with endpoint.connect() as wire:
+            async with endpoint.connect(updater=owner) as wire:
                 bridge = BridgeClient(wire)
                 try:
                     caps = await bridge.identify()
@@ -202,4 +222,6 @@ async def _verify_boot(endpoint: GatewayEndpoint, bundle: FirmwareBundle) -> Non
                 ):
                     msg = "gateway did not boot the programmed target and revision"
                     raise ProtocolError(msg)
+                if caps.features & BridgeFeature.UPDATE_SESSION:
+                    await bridge.complete_update(owner or new_session_id())
                 return

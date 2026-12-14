@@ -17,6 +17,10 @@ class FirmwareImageUnavailableError(ProtocolError):
     """The installation has no bundled flash image."""
 
 
+class PeerFirmwareError(ProtocolError):
+    """Another updater installed a build different from this client's bundle."""
+
+
 class UnknownFirmwareError(ProtocolError):
     """The installed image cannot authorize programming any supported target."""
 
@@ -31,6 +35,10 @@ class ReportOverflowError(TekmarError):
 
 class ConnectionClosedError(TransportError):
     """Raised when the remote endpoint closes the connection."""
+
+
+class UpdateInProgressError(ConnectionClosedError):
+    """A different client owns the shared UART until the update ends."""
 
 
 class InventoryDrainTimeoutError(TimeoutError):

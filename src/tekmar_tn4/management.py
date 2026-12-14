@@ -52,7 +52,12 @@ from .normal_trace import (
     NormalTraceState,
 )
 from .presence import NORMAL_PRESENCE_METHOD, DeviceDirectory
-from .protocol.bridge import CLIENT_PRESENCE_METHOD, ENTER_UPDATE_METHOD, MODE_METHOD
+from .protocol.bridge import (
+    CLIENT_PRESENCE_METHOD,
+    ENTER_UPDATE_METHOD,
+    MODE_METHOD,
+    UPDATE_SESSION_METHOD,
+)
 from .protocol.tn4.message import Tn4Address, Tn4Targets
 from .protocol.tn4.payloads.codec import require_type
 from .protocol.tn4.payloads.line import (
@@ -204,6 +209,7 @@ class BridgeFeature(IntFlag):
     NORMAL_PRESENCE = 1 << 18
     NORMAL_STATUS_CACHE = 1 << 19
     CLIENT_PRESENCE = 1 << 20
+    UPDATE_SESSION = 1 << 21
 
 
 class BridgeMethod(IntEnum):
@@ -233,6 +239,7 @@ class BridgeMethod(IntEnum):
     NORMAL_PRESENCE = NORMAL_PRESENCE_METHOD
     NORMAL_STATUS_CACHE = NORMAL_STATUS_CACHE_METHOD
     CLIENT_PRESENCE = CLIENT_PRESENCE_METHOD
+    UPDATE_SESSION = UPDATE_SESSION_METHOD
 
 
 _PORT_OPERATIONS = frozenset(

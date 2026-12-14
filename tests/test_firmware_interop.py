@@ -394,6 +394,7 @@ class FirmwareInteropTests(unittest.IsolatedAsyncioTestCase):
         assert FirmwareTarget(expected.target).slug == Path(_IMAGE).stem
         async with _emulated_bridge(()) as bridge:
             assert await bridge.firmware_info() == expected
+            await bridge.complete_update(1)
             async with bridge.normal(select_mode=False) as client:
                 assert await BridgeManagement(client).firmware_info() == expected
                 assert client.clients is not None

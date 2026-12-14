@@ -8,14 +8,17 @@ from functools import partial
 from typing import TYPE_CHECKING
 
 from ._bridge_diagnostics import PORT_DROPS
+from ._isp_io import listen_before_probe
+from ._update_watch import manual_handoff, update_notice
 from .client import TekmarTn4Client
-from .client_presence import ClientPresence
+from .client_presence import ClientPresence, new_session_id
 from .constants import TN4_PORTS
 from .exceptions import (
     ConnectionClosedError,
     ProtocolError,
     StockFirmwareError,
     TekmarError,
+    UpdateInProgressError,
 )
 from .management import (
     BridgeCapabilities,
@@ -29,7 +32,7 @@ from .management import (
     sample_capture_counters,
     unpack_diagnostic,
 )
-from .protocol.bridge import ClientRole
+from .protocol.bridge import ClientRole, UpdatePhase, UpdateSession
 from .protocol.packet import TYPE_TN4, TYPE_TRPC, Packet
 from .protocol.tpck import TpckParser, serialize
 from .protocol.trpc import TrpcMethod, TrpcService
@@ -55,6 +58,10 @@ if TYPE_CHECKING:
 _BAUD_PROBE_INTERVAL = 0.2
 _BAUD_PROBE_RETRIES = 5
 _RAW_EXTENSIONS = 1
+_MANUAL_HANDOFF = bytes([TrpcService.UPDATE]) + BridgeMethod.ENTER_UPDATE.to_bytes(
+    4,
+    "little",
+)
 
 
 def _normal_client(
@@ -114,6 +121,8 @@ class BridgeClient:
         self._features = BridgeFeature(0)
         self._ports = TN4_PORTS
         self._observer = current_observer()
+        self._updater: int | None = None
+        self._manual_isp = False
 
     @property
     def field_ports(self) -> range:
@@ -133,12 +142,24 @@ class BridgeClient:
                 raise
 
     async def _next_packet(self) -> Packet:
+        if self._wire.paused:
+            await self._wire.updates.wait(self._wire.reader, bytes(self._pending))
+            msg = "gateway updated; reconnect to resynchronize"
+            raise UpdateInProgressError(msg)
         while True:
             # A mode acknowledgement and the first new-dialect frame can share
             # a single read. Leave the unread bytes for the next packet.
             for byte in self._pending:
                 if (packet := self._parser.feed(byte)) is not None:
                     self._observe(packet, outbound=False)
+                    if (notice := update_notice(packet)) is not None:
+                        if (
+                            notice.phase is UpdatePhase.ACQUIRE
+                            and notice.owner != self._updater
+                        ):
+                            self._stand_down(notice.owner)
+                    elif manual_handoff(packet) and not self._manual_isp:
+                        self._stand_down(None)
                     return packet
             try:
                 chunk = await self._wire.reader.read(256)
@@ -150,11 +171,17 @@ class BridgeClient:
                 raise ConnectionClosedError(msg)
             self._pending = iter(chunk)
 
+    def _stand_down(self, owner: int | None) -> None:
+        self._wire.paused = True
+        self._wire.updates.begin(owner)
+
     def _observe(self, packet: Packet, *, outbound: bool) -> None:
         if self._observer is not None:
             self._observer(packet, outbound, self._parser.literal_header)
 
     async def _write_packet(self, packet: Packet) -> None:
+        if packet.type == TYPE_TRPC and packet.data == _MANUAL_HANDOFF:
+            self._manual_isp = True
         self._observe(packet, outbound=True)
         try:
             await self._wire.write(
@@ -185,12 +212,20 @@ class BridgeClient:
             await self._write_packet(request)
             while True:
                 packet = await self._next_packet()
+                if self._wire.paused:
+                    msg = "another client acquired the firmware update"
+                    raise UpdateInProgressError(msg)
                 if packet.type != TYPE_TRPC:
                     if consume and packet.type == TYPE_TN4:
                         consume(packet)
                     continue
                 header, payload = packet.data[:5], packet.data[5:]
                 if header == bytes([response]) + key:
+                    if (
+                        method is BridgeMethod.UPDATE_SESSION
+                        and payload[1:] != body[1:]
+                    ):
+                        continue
                     return payload
                 if header == bytes([response]) + bytes(4):
                     msg = "gateway does not implement this extension"
@@ -229,6 +264,8 @@ class BridgeClient:
     async def identify(self, *, for_installation: bool = False) -> BridgeCapabilities:
         """Negotiate the current custom protocol and its active framing mode."""
         async with self._transaction():
+            if self._wire.shared and not self._wire.listened:
+                await listen_before_probe(self._wire)
             # A reconnect may start in Raw mode. Discard pre-negotiation
             # checksum failures; the capabilities reply has the same framing.
             self._parser.strict_checksum = False
@@ -259,6 +296,38 @@ class BridgeClient:
                 update=True,
             ):
                 msg = "gateway did not confirm firmware update handoff"
+                raise ProtocolError(msg)
+
+    async def acquire_update(self) -> int:
+        """Acquire and enter ROM atomically. Never retry an ambiguous handoff."""
+        required = BridgeFeature.ROM_UPDATE | BridgeFeature.UPDATE_SESSION
+        if self._features & required != required:
+            msg = "gateway does not support coordinated updates"
+            raise ProtocolError(msg)
+        owner = new_session_id()
+        request = UpdateSession(UpdatePhase.ACQUIRE, owner).encode()
+        busy = UpdateSession(UpdatePhase.BUSY, owner).encode()
+        async with self._transaction(), asyncio.timeout(5):
+            self._updater = owner
+            while True:
+                result = await self._call(
+                    BridgeMethod.UPDATE_SESSION,
+                    request,
+                    update=True,
+                )
+                if result == request:
+                    return owner
+                if result != busy:
+                    msg = "invalid update grant"
+                    raise ProtocolError(msg)
+                await asyncio.sleep(0.025)
+
+    async def complete_update(self, owner: int) -> None:
+        """Relay completion after verifying the booted build."""
+        body = UpdateSession(UpdatePhase.COMPLETE, owner).encode()
+        async with self._transaction():
+            if await self._call(BridgeMethod.UPDATE_SESSION, body, update=True) != body:
+                msg = "gateway did not confirm update completion"
                 raise ProtocolError(msg)
 
     async def firmware_info(self) -> FirmwareInfo:

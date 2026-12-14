@@ -79,6 +79,11 @@ class TpckParser:
         self._data = bytearray()
         self._checksum = 0
 
+    @property
+    def in_frame(self) -> bool:
+        """Whether a partial frame is awaiting more input."""
+        return self._state is not _State.WAIT_SOF
+
     def reset(self) -> None:
         """Reset parser state and wait for the next start-of-frame."""
         self._state = _State.WAIT_SOF

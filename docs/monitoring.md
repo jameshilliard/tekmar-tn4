@@ -25,8 +25,10 @@ Reconnecting creates a new ID and a new roster. No host or user names are
 sent. Older clients, vendor mode, Raw and ROM ISP do not participate.
 
 This is discovery, not access control or a write lock. Designate one writer
-for shared settings and one updater. Replies, trace configuration and mode
-changes still share a physical link. See the
+for shared settings and one updater. The [firmware handoff](firmware-management.md#shared-serial-links)
+uses a separate update ID. An observing client stops sending, then reconnects
+with the same endpoint to renegotiate and refresh state. Ordinary replies,
+trace configuration and mode changes still share a physical link. See the
 [wire exchange](https://github.com/jameshilliard/tekmar-tn4-firmware/blob/master/docs/tpck-bridge.md#shared-uart-clients).
 
 ## Device presence

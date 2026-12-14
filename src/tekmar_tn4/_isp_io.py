@@ -6,7 +6,10 @@ import asyncio
 import binascii
 from typing import TYPE_CHECKING
 
-from .exceptions import ConnectionClosedError, ProtocolError
+from ._update_watch import manual_handoff, update_notice
+from .exceptions import ConnectionClosedError, ProtocolError, UpdateInProgressError
+from .protocol.bridge import UpdatePhase
+from .protocol.tpck import TpckParser
 
 if TYPE_CHECKING:
     from ._wire import Wire
@@ -66,9 +69,11 @@ async def _probe_line(wire: Wire) -> bytes | None:
     return None
 
 
-async def _link_active(wire: Wire) -> bool:
+async def listen_before_probe(wire: Wire) -> bool:
     """Avoid probing through another host's ROM transfer on a shared UART."""
+    wire.listened = True
     data = bytearray()
+    parser = TpckParser(strict_checksum=False)
     try:
         async with asyncio.timeout(_PROBE_WINDOW):
             while True:
@@ -77,23 +82,36 @@ async def _link_active(wire: Wire) -> bool:
                     msg = "gateway disconnected during identification"
                     raise ConnectionClosedError(msg)
                 data.extend(chunk)
-                # A reader may join halfway through a binary frame.
-                if not data.isascii() or any(
-                    c not in b"\r\n" and c < ord(" ") for c in data
-                ):
-                    return True
-                if b"\n" in data or len(data) >= _LISTEN_BYTES:
-                    break
+                # A grant can be fragmented or share a read with a trace.
+                packets = parser.feed_many(chunk)
+                for packet in packets:
+                    notice = update_notice(packet)
+                    if notice and notice.phase is UpdatePhase.ACQUIRE:
+                        wire.updates.begin(notice.owner)
+                    elif manual_handoff(packet):
+                        wire.updates.begin(None)
+                    else:
+                        continue
+                    msg = "another client is entering ROM ISP"
+                    raise UpdateInProgressError(msg)
+                if not parser.in_frame:
+                    if packets:
+                        return True
+                    if b"\n" in data or len(data) >= _LISTEN_BYTES:
+                        break
     except TimeoutError:
         if not data:
             return False
+    if not data.isascii() or any(c not in b"\r\n" and c < ord(" ") for c in data):
+        return True
+    wire.updates.begin(None)
     msg = "unsolicited ISP traffic; wait for the active programmer to finish"
-    raise ProtocolError(msg)
+    raise UpdateInProgressError(msg)
 
 
 async def rom_ready(wire: Wire) -> bool:
     """Identify a fresh or synchronized ROM without unlocking it."""
-    if await _link_active(wire):
+    if await listen_before_probe(wire):
         return False
     await wire.write(b"?")
     try:

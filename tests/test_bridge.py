@@ -26,6 +26,7 @@ from tekmar_tn4 import (
     FirmwareTarget,
     GatewayEndpoint,
     Packet,
+    PeerFirmwareError,
     ProtocolError,
     RxFlag,
     StockFirmwareError,
@@ -35,6 +36,7 @@ from tekmar_tn4 import (
     TrpcPacket,
     TxResult,
     TxStatus,
+    UpdateInProgressError,
     install_firmware,
     open_gateway,
 )
@@ -460,11 +462,15 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
         revision: str,
+        *,
+        coordinated: bool = False,
     ) -> None:
         caps = management(1, 1)
         assert await reader.readexactly(len(caps)) == caps
         ports = self.target.ports
-        if self.target is FirmwareTarget.GATEWAY_485 and revision == "f" * 40:
+        if coordinated:
+            writer.write(management(1, 4, bytes([8, 0, ports, 3, 0, 32])))
+        elif self.target is FirmwareTarget.GATEWAY_485 and revision == "f" * 40:
             writer.write(management(1, 4, bytes([7, 0, 0, 2])))
         else:
             writer.write(
@@ -1391,6 +1397,87 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
 
         async with listen(app) as endpoint:
             assert not await install_firmware(endpoint)
+
+    async def test_coordinated_update_completes_only_after_verified_boot(self) -> None:
+        self.enterContext(
+            patch(
+                "tekmar_tn4.bridge.new_session_id",
+                return_value=int.from_bytes(b"abcdefgh", "little"),
+            ),
+        )
+        self.enterContext(patch("tekmar_tn4._isp_io._PROBE_WINDOW", 0.05))
+        image = FirmwareBundle.load(self.target).image
+        installed = bytearray(image)
+        installed[0x1100:0x1134] = build_record("a" * 40)
+        for valid in (True, False):
+            rom = ProgrammingRom(bytes(installed), image)
+
+            async def gateway(
+                reader: asyncio.StreamReader,
+                writer: asyncio.StreamWriter,
+                *,
+                rom: ProgrammingRom = rom,
+                valid: bool = valid,
+            ) -> None:
+                if not rom.started:
+                    assert await reader.readexactly(6) == b"?\r\nJ\r\n"
+                    await self.booted(reader, writer, "a" * 40, coordinated=True)
+                    acquire = management(27, 0, b"\x01abcdefgh")
+                    assert await reader.readexactly(len(acquire)) == acquire
+                    writer.write(management(27, 3, b"\x03ijklmnop"))
+                    writer.write(management(27, 3, b"\x03abcdefgh"))
+                    assert await reader.readexactly(len(acquire)) == acquire
+                    writer.write(management(27, 3, b"\x01abcdefgh"))
+                    await rom.serve(reader, writer)
+                    return
+                revision = ("1" if valid else "2") * 40
+                await self.booted(reader, writer, revision, coordinated=True)
+                if valid:
+                    complete = management(27, 0, b"\x02abcdefgh")
+                    assert await reader.readexactly(len(complete)) == complete
+                    writer.write(management(27, 3, b"\x02abcdefgh"))
+                assert not await reader.read()
+
+            async with listen(gateway) as endpoint:
+                if valid:
+                    assert await install_firmware(endpoint)
+                else:
+                    with self.assertRaisesRegex(ProtocolError, "did not boot"):
+                        await install_firmware(endpoint)
+            assert rom.started
+
+    async def test_expired_peer_does_not_authorize_takeover_or_rollback(self) -> None:
+        self.enterContext(patch("tekmar_tn4._update_watch._QUIET_SECONDS", 0.05))
+        self.enterContext(patch("tekmar_tn4._isp_io._PROBE_WINDOW", 0.05))
+        for in_rom in (True, False):
+            calls = 0
+
+            async def gateway(
+                reader: asyncio.StreamReader,
+                writer: asyncio.StreamWriter,
+                *,
+                in_rom: bool = in_rom,
+            ) -> None:
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    writer.write(management(27, 3, b"\x01abcdefgh"))
+                elif in_rom:
+                    await self.sync(reader, writer, part=0x0402FF23)
+                else:
+                    await self.app_revision(reader, writer, "a" * 40)
+                assert await reader.read() == b""
+
+            async with listen(gateway) as endpoint:
+                with self.assertRaises(UpdateInProgressError):
+                    await install_firmware(endpoint)
+                assert endpoint.waiting_for_update
+                if in_rom:
+                    with self.assertRaisesRegex(ProtocolError, "exclusive recovery"):
+                        await install_firmware(endpoint)
+                else:
+                    with self.assertRaises(PeerFirmwareError):
+                        await install_firmware(endpoint)
 
     async def test_current_rom_image_is_read_and_booted_without_erasing(self) -> None:
         image = self.image_path.read_bytes()

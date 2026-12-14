@@ -7,6 +7,7 @@ from contextlib import AsyncExitStack
 from math import isfinite
 from typing import TYPE_CHECKING
 
+from ._isp_io import listen_before_probe
 from .bridge import BridgeClient
 from .constants import TN4_PORTS
 from .devices.state import Tn4State
@@ -124,9 +125,15 @@ class NativeMonitor:
     async def _watch_connection(self) -> None:
         # Attach only to the running application, not the ROM provisioning path.
         async with AsyncExitStack() as stack:
-            async with asyncio.timeout(self._timeout):
+            async with asyncio.timeout(
+                None if self._endpoint.waiting_for_update else self._timeout,
+            ):
                 wire = await stack.enter_async_context(self._endpoint.connect())
-                bridge = BridgeClient(wire)
+            # Passive listening is not part of the gateway response budget.
+            if wire.shared:
+                await listen_before_probe(wire)
+            bridge = BridgeClient(wire)
+            async with asyncio.timeout(self._timeout):
                 await bridge.identify()
                 client = await stack.enter_async_context(
                     bridge.normal(select_mode=False),

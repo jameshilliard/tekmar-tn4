@@ -31,6 +31,10 @@ _MAX_CLIENTS = 256
 _LOGGER = logging.getLogger(__name__)
 
 
+def new_session_id() -> int:
+    return secrets.randbelow((1 << 64) - 1) + 1
+
+
 @cache
 def _version() -> str:
     try:
@@ -57,7 +61,7 @@ class ClientPresence:
 
     def __init__(self, role: ClientRole) -> None:
         self._role = role
-        self._id = secrets.randbelow((1 << 64) - 1) + 1
+        self._id = new_session_id()
         self._version = ""
         self._peers: dict[int, tuple[float, LinkClient]] = {}
         self._reply = asyncio.Event()

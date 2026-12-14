@@ -58,15 +58,33 @@ require transferring a backup across the UART.
 
 ### Shared serial links
 
-Give **one** updater exclusive use of the UART, including through a TCP
-bridge. Before probing an idle ROM the installer listens for unsolicited ISP
-traffic. It keeps ROM echo on and checks each command, encoded data line,
-checksum and read acknowledgement before proceeding. A mismatch aborts the
-transfer. Echoes do not replace success codes or flash verification.
+Use **one** designated updater. On gateways advertising `UPDATE_SESSION`,
+the installer requests the UART with a random 64-bit update ID. The gateway
+grants one ID and enters ROM in the same operation. Only the matching caller
+may proceed. It retries an explicit busy reply for its ID, never a missing
+grant. After verifying the booted target, port count and revision it sends
+completion with that ID. The running gateway relays both notices to everyone.
 
-A silent interval does not establish ownership: two simultaneous probes
-or identical commands can still collide. Normal-mode client announcements
-are advisory and unavailable once the gateway enters ROM.
+Other clients suspend writes, including heartbeats. They wait for matching
+completion or **five continuous minutes without ISP traffic**. Every byte of
+an echo or reply restarts that interval, even an incomplete line. There is
+no limit on the overall update duration. Valid application frames alone do
+not extend the wait if the completion notice was lost.
+
+Reuse the same `GatewayEndpoint` across reconnects. After the wait, identify
+the gateway and rebuild subscriptions and cached state on a new connection.
+Silence is permission to probe, not to take over a programming session. The
+observing endpoint will not program an abandoned ROM or replace the other
+client's build with its own. A conflicting automatic install raises
+`PeerFirmwareError`. For recovery, first secure exclusive access and start
+a new installer.
+
+This is cooperative, not an exclusive lock in ROM. Older gateways, manual
+handoffs, a gateway already in ROM and clients that miss the grant still
+require exclusive UART access. Before probing, the installer listens for
+unsolicited ISP traffic. It keeps ROM echo on and checks each command, data
+line, checksum and read acknowledgement. A mismatch aborts the transfer.
+Echoes do not replace success codes or flash verification.
 
 ### What gets written
 

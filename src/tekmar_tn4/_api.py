@@ -72,6 +72,7 @@ from .exceptions import (
     ConnectionClosedError,
     FirmwareImageUnavailableError,
     InventoryDrainTimeoutError,
+    PeerFirmwareError,
     ProtocolError,
     ReportOverflowError,
     StockFirmwareError,
@@ -81,6 +82,7 @@ from .exceptions import (
     UnknownFirmwareError,
     UnknownMethodError,
     UnknownServiceError,
+    UpdateInProgressError,
 )
 from .firmware import FirmwareBundle, backup_firmware, install_firmware
 from .gateway import open_gateway
@@ -676,6 +678,7 @@ __all__ = [
     "PanelState",
     "PeerBusErrors",
     "PeerBusEvents",
+    "PeerFirmwareError",
     "PeerLinkCounters",
     "PlantEnable",
     "PlantEquipment",
@@ -845,6 +848,7 @@ __all__ = [
     "UnknownFirmwareError",
     "UnknownMethodError",
     "UnknownServiceError",
+    "UpdateInProgressError",
     "WarmWeatherShutdown",
     "WaterCycle",
     "WaterDetection",

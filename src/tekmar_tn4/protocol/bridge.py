@@ -10,6 +10,8 @@ from typing import Self
 MODE_METHOD = 0x544BF002
 ENTER_UPDATE_METHOD = 0x544BF005
 CLIENT_PRESENCE_METHOD = 0x544BF01A
+UPDATE_SESSION_METHOD = 0x544BF01B
+_UPDATE = Struct("<BQ")
 _HEADER = Struct("<BBQ")
 MAX_VERSION = 22
 
@@ -24,6 +26,32 @@ class AnnouncementKind(IntEnum):
     JOIN = 1
     PRESENT = 2
     LEAVE = 3
+
+
+class UpdatePhase(IntEnum):
+    ACQUIRE = 1
+    COMPLETE = 2
+    BUSY = 3
+
+
+@dataclass(frozen=True, slots=True)
+class UpdateSession:
+    """An atomic ROM handoff or a post-verification completion notice."""
+
+    phase: UpdatePhase
+    owner: int
+
+    def encode(self) -> bytes:
+        return _UPDATE.pack(self.phase, self.owner)
+
+    @classmethod
+    def decode(cls, payload: bytes) -> Self | None:
+        if len(payload) != _UPDATE.size:
+            return None
+        phase, owner = _UPDATE.unpack(payload)
+        if not owner or phase not in UpdatePhase:
+            return None
+        return cls(UpdatePhase(phase), owner)
 
 
 @dataclass(frozen=True, slots=True)
