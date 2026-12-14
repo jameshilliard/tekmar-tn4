@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from enum import Enum, auto
 from hashlib import sha256
 from typing import TYPE_CHECKING
 
 from ._firmware_info import (
     FIRMWARE_INFO,
-    FIRMWARE_INFO_OFFSET,
     FIRMWARE_MAGIC,
+    RECOVERY_MAGIC,
+    RECOVERY_OFFSET,
+    RECOVERY_RECORD,
     FirmwareInfo,
     FirmwareTarget,
 )
@@ -19,7 +22,7 @@ from .exceptions import ProtocolError, UnknownFirmwareError
 if TYPE_CHECKING:
     from ._wire import Wire
 
-# Sample at the custom record offset -> board, application end (exclusive),
+# Sample at 0x100 -> board, application end (exclusive),
 # SHA-256 of flash[0:end], including the physical application vectors.
 _STOCK = {
     "408fd9171e0f0973d0fbb127efb1f7f17e31a059a0066e649cdcdf38c8129d21": (
@@ -40,6 +43,12 @@ _STOCK = {
 }
 
 
+class Layout(Enum):
+    STOCK = auto()
+    SINGLE_IMAGE = auto()
+    RECOVERY = auto()
+
+
 def require_target(actual: tuple[int, int], expected: tuple[int, int]) -> None:
     if actual != expected:
         msg = f"firmware target mismatch: found {actual}, expected {expected}"
@@ -58,24 +67,30 @@ async def identify_rom_target(
     wire: Wire,
     *,
     confirmed: FirmwareTarget | None = None,
-) -> tuple[FirmwareTarget, FirmwareInfo | None]:
-    record = await read_memory(wire, FIRMWARE_INFO_OFFSET, FIRMWARE_INFO.size)
-    info = None
-    if record.startswith(FIRMWARE_MAGIC):
+) -> tuple[FirmwareTarget, Layout]:
+    """Select the candidate bundle. Verify installed ownership before erasing."""
+    record = await read_memory(wire, RECOVERY_OFFSET, FIRMWARE_INFO.size)
+    if record.startswith(RECOVERY_MAGIC):
+        _, model, profile = RECOVERY_RECORD.unpack_from(record)
+        target = supported_target((model, profile))
+        layout = Layout.RECOVERY
+    elif record.startswith(FIRMWARE_MAGIC):
         try:
             info = FirmwareInfo.decode(record)
         except ValueError as err:
             msg = "unidentified ISP firmware: malformed target record"
             raise UnknownFirmwareError(msg) from err
         target = supported_target(info.target)
+        layout = Layout.SINGLE_IMAGE
     elif stock := _STOCK.get(sha256(record).hexdigest()):
         target, length, expected = stock
         if (await inspect_flash(wire, length)).digest.hex() != expected:
             msg = "stock firmware fingerprint did not match the complete application"
             raise UnknownFirmwareError(msg)
+        layout = Layout.STOCK
     else:
         msg = "unidentified ISP firmware: no known target record or stock fingerprint"
         raise UnknownFirmwareError(msg)
     if confirmed is not None:
         require_target(target.value, confirmed.value)
-    return target, info
+    return target, layout

@@ -390,7 +390,7 @@ class FirmwareInteropTests(unittest.IsolatedAsyncioTestCase):
     async def test_build_reply_matches_the_flash_record(self) -> None:
         assert _IMAGE is not None
         image = await asyncio.to_thread(Path(_IMAGE).read_bytes)
-        expected = FirmwareInfo.decode(image[0x100:0x134])
+        expected = FirmwareInfo.decode(image[0x1100:0x1134])
         assert FirmwareTarget(expected.target).slug == Path(_IMAGE).stem
         async with _emulated_bridge(()) as bridge:
             assert await bridge.firmware_info() == expected

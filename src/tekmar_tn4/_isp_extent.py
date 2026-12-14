@@ -1,11 +1,11 @@
-"""Bound the LPC2146 erase range and protect sectors beyond stock firmware."""
+"""LPC2146 sector boundaries and one-time application partition checks."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
 from ._firmware_info import INSPECTOR_CAPACITY, INSPECTOR_FOOTER, INSPECTOR_MAGIC
-from ._isp_inspection import FLASH_BYTES, inspect_flash
+from ._isp_inspection import FLASH_BYTES, VECTOR_BYTES, inspect_flash
 from ._isp_io import read_memory
 from .exceptions import UnknownFirmwareError
 
@@ -27,52 +27,27 @@ def sector(address: int) -> int:
     return LARGE_SECTOR // PAGE + (address - LARGE_SECTOR) // LARGE_SECTOR
 
 
-async def _verified_end(
-    wire: Wire,
-    start: int,
-    tail: bytes,
-    *,
-    carrier: bool,
-) -> int | None:
+async def verify_migration(wire: Wire, *, stock: bool, carrier: bool) -> None:
+    """Claim the application partition only after ruling out unrelated data."""
+    # Stock has already been fingerprinted. The old single-image layout has
+    # no length field, so find its footer and verify it over physical flash.
+    start = STOCK_WINDOW if stock else VECTOR_BYTES
+    tail = await read_memory(wire, start, IMAGE_LIMIT - start)
+    if len(tail) != IMAGE_LIMIT - start:
+        msg = "incomplete migration read"
+        raise UnknownFirmwareError(msg)
+    if stock:
+        if tail.strip(b"\xff"):
+            msg = "unidentified data beyond the stock firmware window"
+            raise UnknownFirmwareError(msg)
+        return
     pos = tail.rfind(INSPECTOR_MAGIC)
     end = pos + INSPECTOR_FOOTER.size
-    if pos < 0 or end > len(tail) or tail[end:].strip(b"\xff"):
-        return None
-    _, size, digest = INSPECTOR_FOOTER.unpack_from(tail, pos)
-    if bool(size) != carrier or size > INSPECTOR_CAPACITY or size % 4:
-        return None
-    # The ROM's first 64 visible bytes are remapped, so hash physical flash.
-    actual = await inspect_flash(wire, start + end - len(digest))
-    return start + end if actual.digest == digest else None
-
-
-async def erase_through(wire: Wire, length: int, *, custom: bool, carrier: bool) -> int:
-    """Authorize only incoming sectors and a verified former image, before erase."""
-    last = sector(length - 1)
-    if not custom and length <= STOCK_WINDOW:
-        return last
-    # Include a footer straddling the original application boundary. Read
-    # farther only if we need to find the end of a longer installed image.
-    start = STOCK_WINDOW - INSPECTOR_FOOTER.size
-    required = max(
-        STOCK_WINDOW + LARGE_SECTOR,
-        (length + LARGE_SECTOR - 1) // LARGE_SECTOR * LARGE_SECTOR,
-    )
-    tail = b""
-    for stop in range(required, IMAGE_LIMIT + 1, LARGE_SECTOR):
-        offset = start + len(tail)
-        tail += await read_memory(wire, offset, stop - offset)
-        if len(tail) != stop - start:
-            msg = "incomplete extension sector read"
-            raise UnknownFirmwareError(msg)
-        if not tail[INSPECTOR_FOOTER.size :].strip(b"\xff"):
-            return last
-        if not custom:
-            break
-        end = await _verified_end(wire, start, tail, carrier=carrier)
-        if end is not None:
-            return max(last, sector(end - 1))
-    if length <= STOCK_WINDOW:
-        return last  # No unknown extension sector would be erased.
-    msg = "additional sector is neither blank nor part of a verified custom image"
+    if pos >= 0 and end <= len(tail) and not tail[end:].strip(b"\xff"):
+        _, size, digest = INSPECTOR_FOOTER.unpack_from(tail, pos)
+        if bool(size) == carrier and size <= INSPECTOR_CAPACITY and not size % 4:
+            actual = await inspect_flash(wire, start + end - len(digest))
+            if actual.digest == digest:
+                return
+    msg = "unverified single-image firmware or unidentified flash contents"
     raise UnknownFirmwareError(msg)

@@ -75,12 +75,17 @@ class ImageBundleTests(unittest.TestCase):
             images = {"482-early": early, "482-late": late, "485": gateway}
 
             def image(model: int, profile: int, revision: bytes) -> bytes:
-                return bytes(256) + struct.pack(
-                    "<8sHH40s",
-                    b"TEKMARFW",
-                    model,
-                    profile,
-                    revision,
+                recovery = struct.pack("<8sHH", b"TN4BOOT1", model, profile)
+                return (
+                    bytes(256)
+                    + recovery.ljust(4096, b"\xff")
+                    + struct.pack(
+                        "<8sHH40s",
+                        b"TEKMARFW",
+                        model,
+                        profile,
+                        revision,
+                    )
                 )
 
             rev = b"a" * 40
@@ -103,6 +108,7 @@ class ImageBundleTests(unittest.TestCase):
                 ):
                     verify_images(wrong_set)
             for bad in (
+                image(482, 1, rev)[:4096] + image(482, 2, rev)[4096:],
                 image(482, 1, rev),
                 image(485, 1, rev),
                 image(482, 2, b"b" * 40),

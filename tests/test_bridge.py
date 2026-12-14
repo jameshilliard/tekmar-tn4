@@ -38,10 +38,12 @@ from tekmar_tn4 import (
     install_firmware,
     open_gateway,
 )
-from tekmar_tn4._isp_inspection import Inspection
 from tekmar_tn4.cli import build_parser, run
+from tekmar_tn4.firmware import provision_if_rom
 from tekmar_tn4.protocol.tpck import serialize
 from tekmar_tn4.wire_trace import observe_bridge_packets
+
+from .isp_rom import TEST_CODE, ProgrammingRom
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
@@ -51,11 +53,10 @@ if TYPE_CHECKING:
         Awaitable[None],
     ]
 
-# Sector numbers for consecutive 4 KiB pages in the LPC2146 flash window.
-_PAGE_SECTORS = tuple(range(8)) + tuple(n for n in range(8, 15) for _ in range(8))
-
 
 def _sealed(image: bytearray, code: bytes = b"") -> bytes:
+    image[4064:4096] = sha256(image[:4064]).digest()
+    struct.pack_into("<I", image, 0x1040, len(image) + len(code) + 44)
     content = bytes(image) + code + struct.pack("<8sI", b"TN4IMG01", len(code))
     return content + sha256(content).digest()
 
@@ -434,40 +435,25 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         # Exercise two flash pages and real image validation without a binary fixture.
         resources = Path(self.enterContext(TemporaryDirectory()))
-        image = bytearray(4608)
+        image = bytearray(5120)
         vectors = [0xE59FF018] * 8
         vectors[5] = (-7 * vectors[0]) & 0xFFFFFFFF
-        struct.pack_into("<16I", image, 0, *vectors, *([0x200] * 8))
+        struct.pack_into("<16I", image, 0, *vectors, 0x200, *range(0x1004, 0x1020, 4))
+        struct.pack_into("<16I", image, 4096, *vectors, *([0x1200] * 8))
         image[0x1FC:0x200] = b"\xff" * 4
-        image[0x100:0x134] = build_record("1" * 40)
         (resources / "_images").mkdir()
         self.target = FirmwareTarget.LATE_482
         self.image_path = resources / "_images/482-late.bin"
-        self.image_path.write_bytes(_sealed(image))
-        image[0x100:0x134] = build_record("1" * 40, profile=1)
-        image[4096:] = b"E" * (len(image) - 4096)
-        (resources / "_images/482-early.bin").write_bytes(_sealed(image, b"test"))
-        image[0x100:0x134] = build_record("1" * 40, 485, 1)
-        image[4096:] = b"G" * (len(image) - 4096)
-        (resources / "_images/485.bin").write_bytes(_sealed(image))
+        for target in FirmwareTarget:
+            struct.pack_into("<8sHH", image, 0x100, b"TN4BOOT1", *target.value)
+            image[0x1100:0x1134] = build_record("1" * 40, *target.value)
+            path = resources / "_images" / f"{target.slug}.bin"
+            code = b"test" if target is FirmwareTarget.EARLY_482 else b""
+            path.write_bytes(_sealed(image, code))
         self.enterContext(patch("tekmar_tn4.firmware.files", return_value=resources))
-
-    async def page_data(
-        self,
-        reader: asyncio.StreamReader,
-        writer: asyncio.StreamWriter,
-    ) -> bytearray:
-        writer.write(b"0\r\n")
-        staged = bytearray()
-        while len(staged) < 4096:
-            block = bytearray()
-            length = min(900, 4096 - len(staged))
-            while len(block) < length:
-                block.extend(binascii.a2b_uu(await reader.readline()))
-            assert await reader.readline() == f"{sum(block)}\r\n".encode()
-            writer.write(b"OK\r\n")
-            staged.extend(block)
-        return staged
+        self.enterContext(
+            patch("tekmar_tn4._isp_inspection._load_inspector", return_value=TEST_CODE),
+        )
 
     async def booted(
         self,
@@ -1409,34 +1395,10 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_current_rom_image_is_read_and_booted_without_erasing(self) -> None:
         image = self.image_path.read_bytes()
-        started = False
-
-        async def rom(
-            reader: asyncio.StreamReader,
-            writer: asyncio.StreamWriter,
-        ) -> None:
-            nonlocal started
-            if started:
-                await self.booted(reader, writer, "1" * 40)
-                return
-            await self.sync(reader, writer, part=0x0402FF23)
-            assert await reader.readline() == b"R 256 52\r\n"
-            await self.send_flash(reader, writer, image[256:308])
-            assert await reader.readline() == b"U 23130\r\n"
-            writer.write(b"0\r\n")
-            assert await reader.readline() == b"G 0 A\r\n"
-            started = True
-
-        with patch(
-            "tekmar_tn4.firmware.inspect_flash",
-            return_value=Inspection(sha256(image).digest(), bytes(64)),
-        ) as inspect:
-            async with listen(rom) as endpoint:
-                assert not await install_firmware(endpoint, from_rom=True)
-            assert inspect.await_args is not None and inspect.await_args.args[1] == len(
-                image,
-            )
-        assert started
+        rom = ProgrammingRom(image, image)
+        await self.run_install(rom, changed=False)
+        assert rom.jobs == [(b"HASH", len(image))]
+        assert not rom.erased and not rom.copied
 
     async def test_rom_auto_programs_and_verifies_boot(self) -> None:
         await self.check_auto_program(None)
@@ -1493,17 +1455,120 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(ProtocolError, "target mismatch"):
                 await install_firmware(endpoint)
 
-    async def test_explicit_rom_rewrite_can_repair_unreadable_vectors(self) -> None:
-        await self.check_auto_program(None, rewrite=True)
-
-    async def test_vector_damage_repaired_despite_matching_custom_stamp(self) -> None:
+    async def test_explicit_rom_rewrite_preserves_current_recovery(self) -> None:
         image = self.image_path.read_bytes()
-        damaged = bytes(64) + image[64:]
-        with patch(
-            "tekmar_tn4.firmware.inspect_flash",
-            return_value=Inspection(sha256(damaged).digest(), bytes(64)),
+        rom = ProgrammingRom(image, image)
+        await self.run_install(rom, rewrite=True)
+        assert rom.erased == [(1, 1)]
+
+    async def test_stock_migration_stages_and_commits_recovery_first(self) -> None:
+        stock = bytes(range(256)) * 160
+        for target in FirmwareTarget:
+            self.target = target
+            image = FirmwareBundle.load(target).image
+            rom = ProgrammingRom(stock, image)
+            catalog = {
+                sha256(stock[256:308]).hexdigest(): (
+                    target,
+                    len(stock),
+                    sha256(stock).hexdigest(),
+                ),
+            }
+            with (
+                self.subTest(target=target),
+                patch.dict("tekmar_tn4._isp_identity._STOCK", catalog, clear=True),
+            ):
+                await self.run_install(rom)
+                assert rom.erased == [(0, 0), (1, 1)]
+                assert rom.copied[-2:] == [0, 4096]
+                assert rom.jobs == [
+                    (b"HASH", len(stock)),
+                    (b"HASH", 4096),
+                    (b"HASH", len(image)),
+                ]
+
+    async def test_migrate_a_sealed_single_image_without_revision_history(self) -> None:
+        old = bytearray(100_000)
+        old[256:308] = build_record("b" * 40)
+        old.extend(b"TN4IMG01" + bytes(4))
+        old.extend(sha256(old).digest())
+        rom = ProgrammingRom(bytes(old), self.image_path.read_bytes())
+        await self.run_install(rom, running="b" * 40)
+        assert rom.erased == [(0, 0), (1, 1)]
+
+    def old_recovery(self) -> ProgrammingRom:
+        image = self.image_path.read_bytes()
+        old = bytearray(image[:-44])
+        old[0x300] ^= 1
+        return ProgrammingRom(_sealed(old), image)
+
+    async def test_outdated_recovery_updates_even_with_the_same_app_stamp(self) -> None:
+        rom = self.old_recovery()
+        await self.run_install(rom)
+        assert rom.erased == [(0, 0), (1, 1)]
+        assert rom.copied[-2:] == [0, 4096]
+
+    async def test_interruption_before_vectors_can_finish_without_erasing_again(
+        self,
+    ) -> None:
+        rom = self.old_recovery()
+        rom.fail = "before vectors"
+        async with listen(rom.serve) as endpoint:
+            with self.assertRaises(ProtocolError):
+                await provision_if_rom(endpoint)
+        assert not rom.started and rom.erased == [(0, 0)]
+        assert sum(struct.unpack_from("<8I", rom.flash)) & 0xFFFFFFFF
+        resumed = ProgrammingRom(rom.flash, rom.expected)
+        await self.run_install(resumed)
+        assert resumed.erased == [(1, 1)] and resumed.copied == [0, 4096]
+
+    async def test_unverified_staging_or_copy_never_advances_or_boots(self) -> None:
+        for failure, erased in (
+            ("staging", []),
+            ("bad vectors", [(0, 0)]),
+            ("bad application", [(0, 0), (1, 1)]),
         ):
-            await self.check_auto_program(None, current=True)
+            rom = self.old_recovery()
+            rom.fail = failure
+            async with listen(rom.serve) as endpoint:
+                with self.subTest(failure=failure), self.assertRaises(ProtocolError):
+                    await provision_if_rom(endpoint)
+            assert rom.erased == erased and not rom.started
+            if failure == "bad application":
+                retry = ProgrammingRom(rom.flash, rom.expected)
+                await self.run_install(retry)
+                assert retry.erased == [(1, 1)]
+
+    async def test_unverified_or_conflicting_board_records_never_erase(self) -> None:
+        image = self.image_path.read_bytes()
+        for address, change in (
+            (0x300, b"X"),
+            (0x100, struct.pack("<8sHH", b"TN4BOOT1", 482, 1)),
+            (0x1100, build_record("1" * 40, 485, 1)),
+            (4064, bytes(32)),
+        ):
+            damaged = bytearray(image)
+            damaged[address : address + len(change)] = change
+            rom = ProgrammingRom(bytes(damaged), image)
+            async with listen(rom.serve) as endpoint:
+                with self.subTest(address=address), self.assertRaises(ProtocolError):
+                    await provision_if_rom(endpoint)
+            assert not rom.erased and not rom.copied and not rom.started
+
+    async def test_missing_application_reinstalls_from_recovery_record(self) -> None:
+        image = self.image_path.read_bytes()
+        rom = ProgrammingRom(image[:4096], image)
+        await self.run_install(rom)
+        assert rom.erased == [(1, 1)]
+
+    async def test_app_vector_damage_repaired_despite_matching_custom_stamp(
+        self,
+    ) -> None:
+        image = self.image_path.read_bytes()
+        damaged = image[:4096] + bytes(64) + image[4160:]
+        rom = ProgrammingRom(damaged, image)
+        await self.run_install(rom)
+        assert rom.erased == [(1, 1)]
 
     async def test_recovery_options_require_explicit_rom_entry(self) -> None:
         endpoint = GatewayEndpoint.tcp("127.0.0.1", 1)
@@ -1529,140 +1594,54 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
     async def test_unversioned_build_auto_programs_and_verifies_boot(self) -> None:
         await self.check_auto_program("unversioned")
 
-    async def enter_rom(
+    async def run_install(
         self,
-        reader: asyncio.StreamReader,
-        writer: asyncio.StreamWriter,
-        running: str | None,
-        flash_revision: str,
-    ) -> None:
-        if running is not None:
-            await self.app_revision(reader, writer, running)
-            request = management(5, 0)
-            assert await reader.readexactly(len(request)) == request
-            writer.write(management(5, 3))
-        await self.sync(reader, writer, part=0x0402FF23)
-        assert await reader.readline() == b"R 256 52\r\n"
-        await self.send_flash(
-            reader,
-            writer,
-            build_record(flash_revision, *self.target.value),
-        )
-
-    async def check_auto_program(
-        self,
-        running: str | None,
+        rom: ProgrammingRom,
         *,
+        running: str | None = None,
         rewrite: bool = False,
-        current: bool = False,
+        changed: bool = True,
     ) -> None:
-        image = FirmwareBundle.load(self.target).image
-        started = False
-
-        async def rom(
+        async def gateway(
             reader: asyncio.StreamReader,
             writer: asyncio.StreamWriter,
         ) -> None:
-            nonlocal started
-            if started:
+            if rom.started:
                 await self.booted(reader, writer, "1" * 40)
                 return
-            await self.enter_rom(
-                reader,
-                writer,
-                running,
-                "1" * 40 if rewrite or current else running or "f" * 40,
-            )
-            await self.receive_program(reader, writer, image)
-            started = True
+            if running is not None:
+                await self.app_revision(reader, writer, running)
+                request = management(5, 0)
+                assert await reader.readexactly(len(request)) == request
+                writer.write(management(5, 3))
+            await rom.serve(reader, writer)
 
-        async with listen(rom) as endpoint:
-            if rewrite:
-                assert await install_firmware(endpoint, from_rom=True, rewrite=True)
+        async with listen(gateway) as endpoint:
+            if rewrite or not changed:
+                assert (
+                    await install_firmware(
+                        endpoint,
+                        from_rom=True,
+                        rewrite=rewrite,
+                    )
+                    == changed
+                )
             else:
                 async with open_gateway(
                     endpoint,
                     auto_update=running is not None,
                 ) as client:
                     assert isinstance(client, BridgeClient)
-        assert started
+        assert rom.started
 
-    async def serve_blank_extension(
-        self,
-        image_length: int,
-        reader: asyncio.StreamReader,
-        writer: asyncio.StreamWriter,
-    ) -> None:
-        addr = 0x10000 - 44
-        stop = max(0x18000, (image_length + 0x7FFF) // 0x8000 * 0x8000)
-        while addr < stop:
-            op, start, length = (await reader.readline()).split()
-            assert op == b"R" and int(start) == addr
-            count = int(length)
-            assert 0 < count <= stop - addr
-            await self.send_flash(reader, writer, b"\xff" * count)
-            addr += count
-
-    async def receive_program(
-        self,
-        reader: asyncio.StreamReader,
-        writer: asyncio.StreamWriter,
-        image: bytes,
-    ) -> None:
-        await self.serve_blank_extension(len(image), reader, writer)
-        assert await reader.readline() == b"R 508 4\r\n"
-        await self.send_flash(reader, writer, b"\xff" * 4)
-        page = 4096
-        expected = image + b"\xff" * (-len(image) % page)
-        programmed = bytearray(len(expected))
-        copied: list[int] = []
-        unlocked = False
-        prepared = None
-        staged = bytearray()
-        while cmd := await reader.readline():
-            op, *args = cmd.strip().split()
-            if op == b"W":
-                assert args == [b"1073745920", b"4096"]
-                staged = await self.page_data(reader, writer)
-                continue
-            if op == b"U":
-                assert args == [b"23130"] and len(staged) == page
-                unlocked = True
-            elif op == b"P":
-                assert unlocked
-                prepared = tuple(map(int, args))
-            elif op == b"E":
-                assert (
-                    prepared
-                    == tuple(map(int, args))
-                    == (0, _PAGE_SECTORS[len(expected) // page - 1])
-                )
-                prepared = None
-            elif op == b"C":
-                addr, source, length = map(int, args)
-                sector = _PAGE_SECTORS[addr // page]
-                assert prepared == (sector, sector)
-                assert source == 0x40001000 and length == page
-                programmed[addr : addr + page] = staged
-                copied.append(addr)
-                prepared = None
-            elif op == b"M":
-                addr, source, length = map(int, args)
-                skip = 0 if copied[-1] else 64
-                assert addr == copied[-1] + skip and source == 0x40001000 + skip
-                assert (
-                    length == page - skip
-                    and programmed[addr : addr + length] == staged[skip:]
-                )
-            elif op == b"G":
-                assert (
-                    args == [b"0", b"A"] and programmed == expected and copied[-1] == 0
-                )
-                return
-            else:
-                self.fail(f"unexpected ISP command {op!r}")
-            writer.write(b"0\r\n")
-        self.fail("programming stopped before Go")
+    async def check_auto_program(self, running: str | None) -> None:
+        image = FirmwareBundle.load(self.target).image
+        installed = bytearray(image)
+        installed[0x1100:0x1134] = build_record(running or "f" * 40, *self.target.value)
+        rom = ProgrammingRom(bytes(installed), image)
+        await self.run_install(rom, running=running)
+        assert len(rom.erased) == 1 and rom.erased[0][0] == 1
+        assert min(rom.copied) == 4096
 
     async def send_flash(
         self,

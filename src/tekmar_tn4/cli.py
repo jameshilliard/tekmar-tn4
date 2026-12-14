@@ -463,7 +463,7 @@ def _add_gateway_commands(
             command.add_argument(
                 "--rewrite",
                 action="store_true",
-                help="rewrite even a matching image during explicit ROM recovery",
+                help="force a matching application reinstall; keep matching recovery",
             )
     timing = subparsers.add_parser(
         "timing",

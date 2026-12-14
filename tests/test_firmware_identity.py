@@ -4,7 +4,7 @@ from hashlib import sha256
 from unittest.mock import AsyncMock, patch
 
 from tekmar_tn4 import FirmwareInfo, FirmwareTarget, ProtocolError
-from tekmar_tn4._isp_identity import identify_rom_target
+from tekmar_tn4._isp_identity import Layout, identify_rom_target
 from tekmar_tn4._isp_inspection import Inspection
 from tekmar_tn4._isp_io import read_memory
 from tekmar_tn4._wire import Wire
@@ -75,7 +75,7 @@ class FirmwareIdentityTests(unittest.IsolatedAsyncioTestCase):
                     bytes(64),
                 )
                 inspect.side_effect = (good, wrong_vectors, good)
-                assert await identify_rom_target(wire) == (target, None)
+                assert await identify_rom_target(wire) == (target, Layout.STOCK)
                 inspect.assert_awaited_once_with(wire, len(app))
                 with self.assertRaisesRegex(ProtocolError, "fingerprint"):
                     await identify_rom_target(wire, confirmed=target)

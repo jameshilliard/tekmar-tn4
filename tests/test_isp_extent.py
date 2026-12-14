@@ -5,7 +5,7 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, patch
 
 from tekmar_tn4._firmware_info import INSPECTOR_MAGIC
-from tekmar_tn4._isp_extent import IMAGE_LIMIT, STOCK_WINDOW, erase_through, sector
+from tekmar_tn4._isp_extent import IMAGE_LIMIT, STOCK_WINDOW, sector, verify_migration
 from tekmar_tn4._isp_inspection import Inspection
 from tekmar_tn4._wire import Wire
 from tekmar_tn4.exceptions import UnknownFirmwareError
@@ -23,8 +23,7 @@ class ExtendedEraseTests(IsolatedAsyncioTestCase):
         flash: bytes,
         *,
         custom: bool = True,
-        length: int = IMAGE_LIMIT,
-    ) -> int:
+    ) -> None:
         async def read(_wire: Wire, start: int, size: int) -> bytes:
             return flash[start : start + size]
 
@@ -35,25 +34,20 @@ class ExtendedEraseTests(IsolatedAsyncioTestCase):
             patch("tekmar_tn4._isp_extent.read_memory", read),
             patch("tekmar_tn4._isp_extent.inspect_flash", inspect),
         ):
-            return await erase_through(
+            await verify_migration(
                 AsyncMock(spec=Wire),
-                length,
-                custom=custom,
+                stock=not custom,
                 carrier=False,
             )
 
     async def test_recognizes_a_complete_prior_image_including_crossing_footer(
         self,
     ) -> None:
-        for end, last in (
-            (STOCK_WINDOW + 4, 9),
-            (STOCK_WINDOW + 1000, 9),
-            (0x18004, 10),
-            (IMAGE_LIMIT, 14),
-        ):
+        for end in (5000, STOCK_WINDOW + 4, STOCK_WINDOW + 1000, 0x18004, IMAGE_LIMIT):
             image = _sealed(end)
-            self.assertEqual(await self.check(image), 14)
-            self.assertEqual(await self.check(image, length=5000), last)
+            await self.check(image)
+            if end <= STOCK_WINDOW:
+                continue
             with self.assertRaises(UnknownFirmwareError):
                 await self.check(image, custom=False)
 
@@ -65,20 +59,16 @@ class ExtendedEraseTests(IsolatedAsyncioTestCase):
             flash[index] ^= 1
             with self.assertRaises(UnknownFirmwareError):
                 await self.check(bytes(flash))
-            self.assertEqual(await self.check(bytes(flash), length=5000), 1)
 
-    async def test_blank_extension_is_available_even_for_recognized_stock(self) -> None:
-        self.assertEqual(await self.check(b"\xff" * IMAGE_LIMIT, custom=False), 14)
-
-    async def test_wider_flash_window_does_not_erase_unrelated_sectors(self) -> None:
-        flash = bytearray(_sealed(STOCK_WINDOW + 500))
-        flash[0x20000] = 1
-        self.assertEqual(await self.check(bytes(flash), length=0x18004), 10)
-        self.assertEqual(await self.check(bytes(flash), length=0x18000), 9)
+    async def test_migration_checks_the_whole_application_partition(self) -> None:
+        blank = b"\xff" * IMAGE_LIMIT
+        await self.check(blank, custom=False)
         with self.assertRaises(UnknownFirmwareError):
-            await self.check(bytes(flash), length=0x20001)
-        with self.assertRaises(UnknownFirmwareError):
-            await self.check(bytes(flash[:0x17FFF]), length=0x18000)
+            await self.check(blank)
+        for flash in (blank[:-1], blank[:-1] + b"\0", _sealed(5000)[:-1] + b"X"):
+            for custom in (True, False):
+                with self.assertRaises(UnknownFirmwareError):
+                    await self.check(flash, custom=custom)
 
     def test_lpc2146_sector_map(self) -> None:
         for num, start in enumerate(

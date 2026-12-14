@@ -11,15 +11,11 @@ embedded data. The common read-only ROM inspection helper is stored once in
 the early-482 image and loaded into SRAM when needed on any supported target.
 This does not change which flash image is selected for the connected board.
 
-The build limit is the LPC2146's 256 KiB of user flash
-([UM10139, section 21.5](https://www.nxp.com/docs/en/user-guide/UM10139.pdf#page=301)).
-Before an upgrade erases anything, the installer checks each additional
-32 KiB sector beyond 64 KiB (sectors 9 through 14) that the image needs.
-Each must be erased, or its contents
-must belong to the installed custom image, with a matching physical-flash
-SHA-256 and an erased tail. An unrelated byte prevents an installation that
-needs that sector, including an explicit rewrite. A shorter replacement can
-also erase the verified tail of the previous image. Other sectors are left alone.
+The installer identifies the board, skips a matching build and installs the
+bundled image on a mismatch. It does not look up previous custom releases.
+The first 4 KiB of the LPC2146's 256 KiB of user flash hold an independent
+[recovery verifier](https://github.com/jameshilliard/tekmar-tn4-firmware/blob/master/docs/recovery.md).
+It checks the application on every boot and enters ROM ISP if that check fails.
 
 An editable Git checkout has no flash image. To build the release locally,
 initialize the submodule with `git submodule update --init firmware`, install
@@ -30,7 +26,6 @@ stages the image only while creating the archive.
 Use the flash installer for development hardware and persistent deployment.
 To test a local revision, run the bundled CLI directly from the sdist:
 `uvx --from 'dist/tekmar_tn4-0.1.0.tar.gz[serial]' tekmar-tn4 update --serial "$PORT"`.
-An already-current custom build is not rewritten.
 Stock migration requires physical ROM ISP entry appropriate to the board.
 On a 482, hold Test while power-cycling. A shared MCU part ID or a board
 selected on the command line is not sufficient to authorize a flash.
@@ -60,9 +55,32 @@ selects model 485/profile 1. A short signature only selects a candidate;
 a read-only SRAM helper returns the SHA-256 of its entire application
 including the first 64 physical flash bytes. Recognized stock does not
 require transferring a backup across the UART.
-The sdist includes all three flash binaries at the same pinned firmware revision;
-no download or Rust build is needed to install from it. A matching current
-image is started without erasing.
+
+### What gets written
+
+- On first installation, the installer verifies that the additional flash
+  beyond the 64 KiB stock window is blank. For an existing single-image
+  custom build it checks the installed image's own SHA-256 and erased tail.
+  This one-time check reserves the space after recovery for the application.
+- In ISP, a byte-identical image boots without an erase. A verified recovery
+  sector identifies the board even if the application is missing. The
+  installer keeps a matching sector and automatically replaces a different
+  one. No recovery switch or list of older custom hashes is needed.
+- For a recovery replacement the installer checks the staged bytes in SRAM,
+  writes and compares the body, and writes the first 256 bytes last. It
+  verifies the whole sector, including physical vectors, before erasing
+  application sectors. The application header is written last. The installer
+  verifies the complete image on the MCU before boot and checks the running
+  target, port count and revision afterwards.
+
+Keep power connected. If interrupted, reconnect in ISP and run the same
+update. A complete recovery body with the first 256 bytes still erased can
+be finished directly when it matches the bundle. A power failure during
+sector erase or vector programming can still prevent automatic recovery.
+The installer does not repeat an ambiguous erase, copy or boot command.
+
+### Unknown images
+
 Unknown firmware is never erased, programmed or booted, even with
 `--from-rom --target ... --rewrite`. An install or update saves a private
 256 KiB dump first. The host combines the real vectors from SRAM with
@@ -74,16 +92,10 @@ A plain connection without an update request refuses an unknown board
 without downloading it. Protected or unreadable flash is never overridden.
 A custom model 485/profile 1 record selects the
 [485 bridge image](https://github.com/jameshilliard/tekmar-tn4-firmware/blob/master/docs/485-uart.md),
-including upgrades from the original UART-only development image. Images identify their
-intended hardware; the shared LPC2146 part ID does not identify the PCB.
-`--vendor` never probes or programs ROM. Flashing verifies the ROM part ID, page checksums,
-flash compare and the booted build ID. To skip a rewrite in ROM, the installer
-verifies the whole packaged image on the MCU, so even vector-only damage is
-detected. `install --confirm --from-rom --rewrite` can force a reinstall of
-an identified target; this does not bypass target checks. Do not interrupt power.
-After an interruption,
-use physical ISP entry and the explicit installer; it does not retry an
-ambiguous flash operation. No stock backup is required. To return to stock,
+not a 482 image with the same revision.
+`--vendor` never probes or programs ROM. `install --confirm --from-rom --rewrite`
+can force a reinstall of a matching application. It never forces a recovery
+erase or bypasses board checks. No stock backup is required. To return to stock,
 use the vendor's firmware matching your hardware lot and its update procedure.
 When using a TCP serial bridge, set `--baudrate` to its actual UART rate.
 The custom gateway reacquires without a reboot or wake sequence. Only the

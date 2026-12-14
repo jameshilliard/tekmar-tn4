@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import struct
 from dataclasses import dataclass
-from hashlib import sha256
 from importlib.resources import files
 from typing import TYPE_CHECKING
 
@@ -15,23 +13,18 @@ from ._firmware_info import (
     INSPECTOR_FOOTER,
     FirmwareInfo,
     FirmwareTarget,
+    check_flash_layout,
     inspection_code,
 )
 from ._isp_backup import backup_flash
-from ._isp_extent import IMAGE_LIMIT, PAGE, erase_through, sector
+from ._isp_extent import IMAGE_LIMIT
 from ._isp_identity import (
     identify_rom_target,
     require_target,
     supported_target,
 )
-from ._isp_inspection import VECTOR_BYTES, inspect_flash, require_unprotected
-from ._isp_io import (
-    SRAM,
-    command,
-    rom_ready,
-    synchronize,
-    write_ram,
-)
+from ._isp_io import command, rom_ready, synchronize
+from ._isp_program import program_if_needed
 from .bridge import BridgeClient
 from .exceptions import (
     FirmwareImageUnavailableError,
@@ -44,10 +37,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from ._wire import GatewayEndpoint, Wire
-
-_TEXT_START = 0x200
-_VECTOR_INSTRUCTION = 0xE59FF018
-_CHECKSUM_SLOT = 5
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,53 +59,16 @@ class FirmwareBundle:
             image[FIRMWARE_INFO_OFFSET : FIRMWARE_INFO_OFFSET + FIRMWARE_INFO.size],
         )
         require_target(info.target, target.value)
-        if not _TEXT_START < len(image) <= IMAGE_LIMIT:
-            msg = "invalid bundled flash image length"
+        if info.revision is None or len(image) > IMAGE_LIMIT:
+            msg = "invalid bundled flash image length or revision"
             raise ProtocolError(msg)
         try:
             code = inspection_code(image, carrier=target is FirmwareTarget.EARLY_482)
+            app_end = len(image) - INSPECTOR_FOOTER.size - len(code)
+            check_flash_layout(image, info.target, app_end)
         except ValueError as err:
             raise ProtocolError(str(err)) from err
-        app_end = len(image) - INSPECTOR_FOOTER.size - len(code)
-        if (
-            info.revision is None
-            or sum(struct.unpack_from("<8I", image)) & 0xFFFFFFFF
-            or image[0x1FC:0x200] != b"\xff" * 4
-            or any(
-                v != _VECTOR_INSTRUCTION
-                for i, v in enumerate(struct.unpack_from("<8I", image))
-                if i != _CHECKSUM_SLOT
-            )
-            or any(
-                v % 4 or not _TEXT_START <= v < app_end
-                for v in struct.unpack_from("<8I", image, 32)
-            )
-        ):
-            msg = "invalid bundled flash image or revision"
-            raise ProtocolError(msg)
         return cls(info, image)
-
-
-async def _program(wire: Wire, image: bytes, last: int) -> None:
-    """UM10139 chapter 21. Never retry an ambiguous erase or copy."""
-    await require_unprotected(wire)
-    padded = image + bytes([0xFF]) * (-len(image) % PAGE)
-    # Stage and checksum a page before unlocking flash. Program boot vectors last.
-    offsets = [*range(PAGE, len(padded), PAGE), 0]
-    await write_ram(wire, SRAM, padded[offsets[0] : offsets[0] + PAGE])
-    await command(wire, "U 23130")
-    await command(wire, f"P 0 {last}")
-    await command(wire, f"E 0 {last}")
-    for index, offset in enumerate(offsets):
-        if index:
-            await write_ram(wire, SRAM, padded[offset : offset + PAGE])
-        page_sector = sector(offset)
-        await command(wire, f"P {page_sector} {page_sector}")
-        await command(wire, f"C {offset} {SRAM} {PAGE}")
-        # ROM remaps its own vector table over the first 64 bytes.
-        skip = 0 if offset else VECTOR_BYTES
-        await command(wire, f"M {offset + skip} {SRAM + skip} {PAGE - skip}")
-    await wire.write(b"G 0 A\r\n")
 
 
 async def install_firmware(
@@ -185,23 +137,18 @@ async def _provision(
     backup_dir: Path | None = None,
 ) -> tuple[FirmwareBundle, bool]:
     try:
-        target, info = await identify_rom_target(wire, confirmed=confirmed)
+        target, layout = await identify_rom_target(wire, confirmed=confirmed)
         if running_bundle is None:
             bundle = await asyncio.to_thread(FirmwareBundle.load, target)
         else:
             require_target(target.value, running_bundle.info.target)
             bundle = running_bundle
-        if info == bundle.info and not rewrite:
-            result = await inspect_flash(wire, len(bundle.image))
-            if result.digest == sha256(bundle.image).digest():
-                await command(wire, "U 23130")
-                await wire.write(b"G 0 A\r\n")
-                return bundle, False
-        last = await erase_through(
+        changed = await program_if_needed(
             wire,
-            len(bundle.image),
-            custom=info is not None,
-            carrier=target is FirmwareTarget.EARLY_482,
+            target,
+            layout,
+            bundle.image,
+            rewrite=rewrite,
         )
     except UnknownFirmwareError as err:
         if not save_unknown:
@@ -209,8 +156,10 @@ async def _provision(
         path = await backup_flash(wire, backup_dir)
         msg = f"{err}; flash untouched; verified backup: {path}"
         raise UnknownFirmwareError(msg) from err
-    await _program(wire, bundle.image, last)
-    return bundle, True
+    # The physical hash inspector returns to a fresh, locked ROM session.
+    await command(wire, "U 23130")
+    await wire.write(b"G 0 A\r\n")
+    return bundle, changed
 
 
 async def provision_if_rom(endpoint: GatewayEndpoint) -> bool:
@@ -237,13 +186,20 @@ async def backup_firmware(
 
 
 async def _verify_boot(endpoint: GatewayEndpoint, bundle: FirmwareBundle) -> None:
-    # Open a fresh stream: some ROMs leave a partial Go reply behind.
-    async with endpoint.connect() as wire:
-        bridge = BridgeClient(wire)
-        caps = await bridge.identify()
-        if (
-            await bridge.firmware_info() != bundle.info
-            or caps.ports != supported_target(bundle.info.target).ports
-        ):
-            msg = "gateway did not boot the programmed target and revision"
-            raise ProtocolError(msg)
+    # Recovery hashes flash on the crystal clock before starting the UART.
+    # Only repeat read-only identification, never the preceding Go command.
+    async with asyncio.timeout(15):
+        while True:
+            async with endpoint.connect() as wire:
+                bridge = BridgeClient(wire)
+                try:
+                    caps = await bridge.identify()
+                except TimeoutError:
+                    continue
+                if (
+                    await bridge.firmware_info() != bundle.info
+                    or caps.ports != supported_target(bundle.info.target).ports
+                ):
+                    msg = "gateway did not boot the programmed target and revision"
+                    raise ProtocolError(msg)
+                return

@@ -20,9 +20,10 @@ def verify_images(images: dict[str, Path], revision: str | None = None) -> None:
         raise RuntimeError(msg)
     for name, (model, profile) in PACKAGED_TARGETS.items():
         data = images[name].read_bytes()
-        stamp = data[0x10C:0x134]
+        stamp = data[0x110C:0x1134]
         if (
-            data[0x100:0x10C] != struct.pack("<8sHH", b"TEKMARFW", model, profile)
+            data[0x100:0x10C] != struct.pack("<8sHH", b"TN4BOOT1", model, profile)
+            or data[0x1100:0x110C] != struct.pack("<8sHH", b"TEKMARFW", model, profile)
             or not re.fullmatch(rb"[0-9a-f]{40}", stamp)
             or (revision is not None and stamp.decode("ascii") != revision)
         ):
