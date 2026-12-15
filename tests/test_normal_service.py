@@ -40,7 +40,11 @@ class ServiceFrameTests(unittest.TestCase):
             (
                 Tn4Message.network_test_mode(2, 0x3456, source=_SOURCE, priority=2),
                 _MODE,
-                {"test_mode": 2, "expected_duration": 0x3456},
+                {
+                    "test_mode": 2,
+                    "test_mode_name": "exercising",
+                    "expected_duration": 0x3456,
+                },
             ),
             (
                 Tn4Message.network_test_time(0x1234, source=_SOURCE, priority=2),

@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from enum import IntEnum
 from typing import TYPE_CHECKING
 
+from .codec import fahrenheit
+
 if TYPE_CHECKING:
     from .codec import Fields, Reader
 
@@ -112,6 +114,11 @@ class IoReport:
         return None
 
     @property
+    def temperature_f(self) -> float | None:
+        """Type 5 carries a degH word; type 10 has a different encoding."""
+        return fahrenheit(self.value) if self.kind is IoType.SENSOR_H else None
+
+    @property
     def percent(self) -> int | None:
         if (
             self.kind in (IoType.HUMIDITY, IoType.VARIABLE_SPEED_PUMP, IoType.PWM_CYCLE)
@@ -138,4 +145,6 @@ class IoReport:
             fields["active"] = int(self.active)
         if self.percent is not None:
             fields["percent"] = self.percent
+        if (temperature := self.temperature_f) is not None:
+            fields["io_value_f"] = temperature
         return fields

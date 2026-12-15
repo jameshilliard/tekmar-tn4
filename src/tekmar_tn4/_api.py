@@ -343,6 +343,7 @@ from .protocol.tn4.payloads.snowmelt import (
     SnowmeltPair,
     SnowmeltReport,
     SnowmeltRole,
+    SnowmeltSensorFlag,
     WaterDetection,
 )
 from .protocol.tn4.payloads.thermostat import (
@@ -776,6 +777,7 @@ __all__ = [
     "SnowmeltRole",
     "SnowmeltRuntime",
     "SnowmeltSample",
+    "SnowmeltSensorFlag",
     "SnowmeltSetpoint",
     "SnowmeltTimerSetting",
     "StageBits",

@@ -443,6 +443,23 @@ FIXED_BLOCKS: dict[int, FixedLayout] = {
 }
 
 
+def control_words(block: int) -> tuple[str, ...]:
+    if 0x28 <= block <= 0x31:
+        return (
+            ("wake", "sleep")
+            if block & 1
+            else ("wake_occupied", "unoccupied_sleep", "away", "maximum")
+        )
+    return ()
+
+
+def block_word_layout(block: int, *, update: bool = False) -> FixedLayout:
+    """Logical slot widths for both fixed and application-specific words."""
+    return fixed_block_layout(block, update=update) or tuple(
+        (name, 2) for name in control_words(block)
+    )
+
+
 def fixed_block_layout(block: int, *, update: bool = False) -> FixedLayout | None:
     """Return the fixed fields for a masked report or an unmasked update."""
     if update and block == LinkCounterBlock.MESSAGE_COUNTS:

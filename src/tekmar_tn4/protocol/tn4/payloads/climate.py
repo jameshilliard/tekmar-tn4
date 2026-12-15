@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from enum import IntEnum
 from typing import TYPE_CHECKING
 
+from .catalog import Optimum, OutputStatus, named
 from .codec import (
     SETBACK,
     Fields,
@@ -314,9 +315,9 @@ class AirReading:
                 prefix + "enabled": int(self.enabled),
                 prefix + "demand": int(self.demand),
                 prefix + "schedule": self.setback,
-                prefix + "optimum_start": self.flags >> 5 & 3,
                 prefix + "weather_shutdown": self.flags >> 7,
             }
+            | named(prefix + "optimum_start", self.flags >> 5 & 3, Optimum)
             | temp(prefix + "target", self.target_raw, deg_e=True)
             | temp(prefix + "temperature", self.temperature_raw)
         )
@@ -378,14 +379,14 @@ class AirStatus:
                 heat_cool_demand=int(channel.demand),
                 schedule_status=channel.setback,
                 schedule_name=SETBACK[channel.setback],
-                optimum_start=channel.flags >> 5 & 3,
                 weather_shutdown=channel.flags >> 7,
-                output_1_status=self.outputs & 3,
-                output_2_status=self.outputs >> 2 & 3,
                 reserved5=self.outputs >> 4,
             )
             return (
                 fields
+                | named("optimum_start", channel.flags >> 5 & 3, Optimum)
+                | named("output_1_status", self.outputs & 3, OutputStatus)
+                | named("output_2_status", self.outputs >> 2 & 3, OutputStatus)
                 | temp("target", channel.target_raw, deg_e=True)
                 | temp("temperature", channel.temperature_raw)
             )
@@ -400,7 +401,9 @@ class AirStatus:
             if side is not None:
                 fields.update(side.fields(name + "_"))
         for i, name in enumerate(("heat1", "heat2", "cool1", "cool2")):
-            fields[name + "_status"] = self.outputs >> (i * 2) & 3
+            fields.update(
+                named(name + "_status", self.outputs >> (i * 2) & 3, OutputStatus),
+            )
         return fields
 
 

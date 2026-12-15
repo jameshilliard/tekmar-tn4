@@ -6,12 +6,15 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, assert_never
 
 from .catalog import (
+    DisplayUnits,
     FcMessage,
+    NetworkTestMode,
     fc_master,
     fc_member,
     fc_member_request,
     mode_enable,
     mode_report,
+    named,
     snow_sequence,
 )
 from .climate import (
@@ -37,6 +40,7 @@ from .layouts import (
     SETPOINT_FIELDS,
     FixedLayout,
     FloorLimit,
+    control_words,
     fixed_block_layout,
 )
 from .layouts import (
@@ -211,6 +215,8 @@ _PACKED_OCTETS = {
 
 
 def fixed_value(block: int, name: str, value: int) -> Fields:
+    if block == 0x14 and name == "units":
+        return named(name, value, DisplayUnits)
     if block in SNOW_SLAB_TARGETS or block in (0x15, 0x4E, 0x4F):
         fields = temp(name, value)
         if value == 0 and block in (
@@ -279,16 +285,6 @@ def fixed_fields(block: int, layout: FixedLayout, values: dict[int, int]) -> Fie
     # Preserve partial words and future supported slots without assigning units.
     fields.update({f"byte{i + 1}_raw": value for i, value in remaining.items()})
     return fields
-
-
-def control_words(block: int) -> tuple[str, ...]:
-    if 0x28 <= block <= 0x31:
-        return (
-            ("wake", "sleep")
-            if block & 1
-            else ("wake_occupied", "unoccupied_sleep", "away", "maximum")
-        )
-    return ()
 
 
 def event_time(day: str, value: int) -> Fields:
@@ -491,7 +487,10 @@ DECODERS: dict[int, tuple[str, Callable[[Reader], Fields | Tn4Observation]]] = {
     NETWORK_TEST_TIME: ("NetworkTestTime", lambda r: {"additional_time": r.word()}),
     NETWORK_TEST_MODE: (
         "NetworkTestMode",
-        lambda r: {"test_mode": r.byte(), "expected_duration": r.word()},
+        lambda r: (
+            named("test_mode", r.byte(), NetworkTestMode)
+            | {"expected_duration": r.word()}
+        ),
     ),
     FcMessage.MEMBER_REQUEST: ("FCMemberRequest", fc_member_request),
     FcMessage.MEMBER: ("FCMemberStatus", fc_member),

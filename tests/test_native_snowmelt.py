@@ -196,9 +196,13 @@ class SnowmeltStateTests(unittest.TestCase):
             and (latest := refreshed.primary.sample(0x22))
         )
         assert latest.timestamp_ms == 100 and zone.last_frame is report
-        state.observe(snow(ZONE, [(0x22, 0xC000), (0x2A, 0)]))
+        state.observe(snow(ZONE, [(0x2A, 0)]))
+        unknown = state.snowmelt(SITE)
+        assert unknown and unknown.primary and unknown.primary.pump_on is None
+        state.observe(snow(ZONE, [(0x22, 0xC000), (0x2A, 0xFFFF), (0x21, 9)]))
         changed = state.snowmelt(SITE)
         assert changed and changed.primary and changed.primary.pump_on is False
+        assert changed.primary.sensor_flags == 9
         assert changed.primary.temperature_f(SnowmeltKey.SLAB_TEMPERATURE) is None
         assert changed.primary.raw(0x22) == 0xC000
         assert snow_fields(changed)["primary"] == {"role": "zone", "number": 3}

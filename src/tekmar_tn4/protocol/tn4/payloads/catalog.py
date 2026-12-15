@@ -1,4 +1,4 @@
-"""Snow sequence, mode synchronization and member/master status messages."""
+"""Shared tN4 status enums and service-message labels."""
 
 from __future__ import annotations
 
@@ -45,14 +45,55 @@ class _FcState(IntEnum):
     ACTIVE = 3
 
 
-class _FcOverride(IntEnum):
+class OverrideStatus(IntEnum):
     NONE = 0
     OFF = 1
     ON = 2
     PURGE = 3
 
 
-def _named(key: str, value: int, kind: type[IntEnum]) -> Fields:
+class OutputStatus(IntEnum):
+    OFF = 0
+    ON = 1
+    DISABLED = 2
+    UNAVAILABLE = 3
+
+
+class Optimum(IntEnum):
+    NONE = 0
+    STOP = 1
+    START = 2
+
+
+class Priority(IntEnum):
+    NONE = 0
+    LOW = 1
+    HIGH = 2
+    MAXIMUM = 3
+
+
+class SlabState(IntEnum):
+    OFF = 0
+    MINIMUM = 1
+    MAXIMUM = 2
+    OVERHEATED = 3
+
+
+class NetworkTestMode(IntEnum):
+    NORMAL = 0
+    FIELD = 1
+    EXERCISING = 2
+    MAX_HEAT = 3
+    FLUSHING = 4
+    FULL_ON = 5
+
+
+class DisplayUnits(IntEnum):
+    FAHRENHEIT = 0
+    CELSIUS = 1
+
+
+def named(key: str, value: int, kind: type[IntEnum]) -> Fields:
     fields: Fields = {key: value}
     if value in kind:
         fields[key + "_name"] = kind(value).name.lower()
@@ -63,8 +104,8 @@ def mode_report(r: Reader) -> Fields:
     group, previous, current = r.take(3)
     return (
         {"group_id": group}
-        | _named("previous_mode", previous, SyncMode)
-        | _named("current_mode", current, SyncMode)
+        | named("previous_mode", previous, SyncMode)
+        | named("current_mode", current, SyncMode)
     )
 
 
@@ -74,7 +115,7 @@ def mode_enable(r: Reader) -> Fields:
 
 
 def snow_sequence(r: Reader) -> Fields:
-    return _named("hydronic", r.byte(), _HydronicSequence) | _named(
+    return named("hydronic", r.byte(), _HydronicSequence) | named(
         "electric",
         r.byte(),
         _ElectricSequence,
@@ -100,10 +141,10 @@ def fc_member(r: Reader) -> Fields:
         "reserved": flags >> 7,
         "actuator_delay_raw": delay,
     } | (
-        _named("override_status", flags >> 3 & 3, _FcOverride)
-        | _named("master_state", flags >> 5 & 3, _FcState)
+        named("override_status", flags >> 3 & 3, OverrideStatus)
+        | named("master_state", flags >> 5 & 3, _FcState)
     )
 
 
 def fc_master(r: Reader) -> Fields:
-    return {"subnet": r.byte()} | _named("state", r.byte(), _FcState)
+    return {"subnet": r.byte()} | named("state", r.byte(), _FcState)

@@ -109,6 +109,7 @@ def trace_record(event: TracePacket | CaptureGap) -> dict[str, object]:
             reason=_label(sample.reason),
             bit_count=sample.bit_count,
             bits_hex=sample.bits.hex(),
+            **sample.trailer_fields,
         )
     elif isinstance(sample, TrpcPacket):
         details.update(

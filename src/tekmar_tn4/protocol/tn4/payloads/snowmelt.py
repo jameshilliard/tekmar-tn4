@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import IntEnum
+from enum import IntEnum, IntFlag
 
+from .catalog import named
 from .codec import Fields, Reader, fahrenheit, temp
 
 
@@ -211,6 +212,68 @@ class WaterDetection(IntEnum):
     OVERHEATED = 6
 
 
+class HeatSequence(IntEnum):
+    UNAVAILABLE = 0
+    OFF = 1
+    CALLING = 2
+    PREHEATING = 3
+    RUNNING = 4
+    SHED = 5
+
+
+class SnowmeltSubstate(IntEnum):
+    UNAVAILABLE = 0
+    WARMING = 1
+    RUNNING = 2
+    ADDITIONAL_TIME = 3
+
+
+class SnowmeltZoneType(IntEnum):
+    UNAVAILABLE = 0
+    INDEPENDENT = 1
+    HYDRONIC = 2
+    ELECTRIC = 3
+
+
+class SnowmeltSwitch(IntEnum):
+    UNAVAILABLE = 0
+    ON = 1
+    OFF = 0xFFFF
+
+
+class SnowmeltSensorFlag(IntFlag):
+    SELECT = 1 << 0
+    OVERHEATED = 1 << 1
+    NOT_HEATING = 1 << 2
+    DRIFT = 1 << 3
+    CENTER_OPEN = 1 << 4
+    CENTER_SHORT = 1 << 5
+    EDGE_OPEN = 1 << 6
+    EDGE_SHORT = 1 << 7
+    WATER_OPEN = 1 << 8
+    WATER_SHORT = 1 << 9
+
+
+_STATES: dict[int, type[IntEnum]] = {
+    SnowmeltKey.WATER_DETECTION: WaterDetection,
+    SnowmeltKey.HEAT_SEQUENCE: HeatSequence,
+    SnowmeltKey.ZONE_TYPE: SnowmeltZoneType,
+    SnowmeltKey.WARM_WEATHER_SHUTDOWN: SnowmeltSwitch,
+    SnowmeltKey.COLD_WEATHER_CUTOFF: SnowmeltSwitch,
+    SnowmeltKey.PWM_OUTPUT: SnowmeltSwitch,
+    SnowmeltKey.SYSTEM_PUMP: SnowmeltSwitch,
+    SnowmeltKey.ALERT_RELAY: SnowmeltSwitch,
+}
+
+
+def snowmelt_key_name(key: int, *, scan: bool = False) -> str | None:
+    if scan and key == SNOW_SCAN_KEY:
+        return "all_keys"
+    if 1 <= key <= 24:
+        return "command_status"
+    return SnowmeltKey(key).name.lower() if key in SnowmeltKey else None
+
+
 @dataclass(frozen=True, slots=True)
 class SnowmeltPair:
     key: int
@@ -233,32 +296,68 @@ class SnowmeltPair:
         return None
 
     @property
+    def sensor_flags(self) -> SnowmeltSensorFlag | None:
+        if self.key != SnowmeltKey.SENSOR_FLAGS:
+            return None
+        return SnowmeltSensorFlag(self.raw)
+
+    @property
+    def switch_on(self) -> bool | None:
+        """Zero is unavailable in the newer table, not a confirmed off contact."""
+        if _STATES.get(self.key) is not SnowmeltSwitch:
+            return None
+        if self.raw in (SnowmeltSwitch.ON, SnowmeltSwitch.OFF):
+            return self.raw == SnowmeltSwitch.ON
+        return None
+
+    @property
     def pump_on(self) -> bool | None:
-        return (
-            bool(self.raw)
-            if self.key == SnowmeltKey.SYSTEM_PUMP and self.raw in (0, 1)
-            else None
-        )
+        return self.switch_on if self.key == SnowmeltKey.SYSTEM_PUMP else None
+
+    def unmapped_fields(self) -> tuple[str, ...]:
+        if snowmelt_key_name(self.key) is None:
+            return "key", "value_raw"
+        if self.key == SnowmeltKey.OPERATING_STATE:
+            unknown = []
+            if self.raw >> 8 and self.operating_state is None:
+                unknown.append("operating_state")
+            if self.raw & 0xFF not in SnowmeltSubstate:
+                unknown.append("operating_substate")
+            return tuple(unknown)
+        if (kind := _STATES.get(self.key)) and self.raw and self.raw not in kind:
+            return (_WORDS[self.key],)
+        if self.key == SnowmeltKey.SENSOR_FLAGS and self.raw >> len(SnowmeltSensorFlag):
+            return ("sensor_reserved",)
+        return ()
 
     def fields(self) -> Fields:
         if name := _TEMPERATURES.get(self.key):
             return temp(name, self.raw)
         if self.key == SnowmeltKey.OPERATING_STATE:
-            values: Fields = {
-                "operating_state": self.raw >> 8,
-                "operating_substate": self.raw & 0xFF,
-            }
-            if (state := self.operating_state) is not None:
-                values["operating_state_name"] = state.name.lower()
-            return values
+            # The substate may remain Running even while the zone is Off.
+            state = self.raw >> 8
+            values = named("operating_state", state, SnowmeltOperatingState)
+            if not state:
+                values["operating_state_name"] = "unavailable"
+            return values | named(
+                "operating_substate",
+                self.raw & 0xFF,
+                SnowmeltSubstate,
+            )
         name = (
             "command_status"
             if 1 <= self.key <= 24
             else _WORDS.get(self.key, "value_raw")
         )
         fields: Fields = {name: self.raw}
-        if (detection := self.water_detection) is not None:
-            fields["water_detect_state_name"] = detection.name.lower()
+        if kind := _STATES.get(self.key):
+            fields = named(name, self.raw, kind)
+            if kind is WaterDetection and not self.raw:
+                fields[name + "_name"] = "unavailable"
+        if (flags := self.sensor_flags) is not None:
+            for label, flag in SnowmeltSensorFlag.__members__.items():
+                fields["sensor_" + label.lower()] = int(bool(flags & flag))
+            fields["sensor_reserved"] = self.raw >> len(SnowmeltSensorFlag)
         if (pump := self.pump_on) is not None:
             fields["system_pump_on"] = pump
         return fields

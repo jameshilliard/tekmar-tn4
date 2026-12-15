@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from enum import IntEnum, StrEnum
 from typing import TYPE_CHECKING
 
+from .catalog import OverrideStatus, Priority, named
 from .codec import Fields, Reader, fahrenheit, status_flags, temp
 
 if TYPE_CHECKING:
@@ -131,13 +132,13 @@ class StageDemand:
     def fields(self) -> Fields:
         b, p = self.flags, self.output_flags
         result = subnet_fields(self.subnet)
+        result.update(named("override_status", b >> 1 & 3, OverrideStatus))
+        result.update(named("priority_level", b >> 6, Priority))
         result.update(
             stage=self.stage,
-            override_status=b >> 1 & 3,
             first_report=b >> 3 & 1,
             setpoint_control=b >> 4 & 1,
             dhw_control=b >> 5 & 1,
-            priority_level=b >> 6,
             pump_delay=p & 63,
             pump_not_required=p >> 6 & 1,
             output_on=int(self.output_on),

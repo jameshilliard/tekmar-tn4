@@ -37,6 +37,27 @@ from .test_management import Script
 
 
 class NormalTraceTests(unittest.IsolatedAsyncioTestCase):
+    def test_invalid_trailer_evidence_shared_by_normal_and_raw(self) -> None:
+        for code, ack, position in (
+            ("40", False, 0),
+            ("49", True, 1),
+            ("47", False, 7),
+        ):
+            data = bytes.fromhex(f"04 01 02000000 {code} 3800 89180000d28e2f")
+            sample = TracePacket(1, outbound=False, packet=Packet(0xD0, data)).decoded
+            assert isinstance(sample, InvalidCapture)
+            assert sample == decode_raw_packet(Packet(1, data))
+            assert sample.reason is InvalidReason.BAD_END
+            assert sample.trailer_fields == {
+                "trailer_position": position,
+                "trailer_field": f"EOF bit {position}" if position else "ACK delimiter",
+                "ack_sampled": ack,
+            }
+            assert sample.bits == data[9:]
+        for generic in (4, 0x50):
+            sample = InvalidCapture.from_detail(0, 0, bytes([generic, 1, 0, 0x80]))
+            assert sample and sample.reason == generic and not sample.trailer_fields
+
     def test_decode_independent_wire_vectors_without_losing_unknown_bytes(self) -> None:
         def decode(
             data: str,

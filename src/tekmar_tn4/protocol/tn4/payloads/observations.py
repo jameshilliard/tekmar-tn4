@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, NamedTuple, Protocol, assert_never
 
-from .layouts import BLOCK_SELECTORS
+from .layouts import BLOCK_SELECTORS, block_word_layout
 from .line import ClockReport, GroupReport
 from .products import corrected_identification, identify_product
 from .thermostat import HumidityStatus
@@ -77,6 +77,16 @@ class BlockSlots:
     positional: bool
     wire: bytes
     extension: bytes
+
+    @property
+    def incomplete_word(self) -> bool:
+        mask = self.header.support_mask
+        for _, width in block_word_layout(self.header.block_id):
+            bits = (1 << width) - 1
+            if mask & bits not in (0, bits):
+                return True
+            mask >>= width
+        return False
 
     def value(self, start: int, width: int) -> int | None:
         mask = self.header.support_mask
@@ -281,6 +291,11 @@ def assess_observation(value: Tn4Observation) -> DecodeAssessment | None:
                 DecodeQuality.PARTIAL,
                 "Cannot distinguish packed from positional block slots",
             )
+        case BlockSlots(incomplete_word=True):
+            return DecodeAssessment(
+                DecodeQuality.PARTIAL,
+                "Only part of a multibyte block field was reported",
+            )
         case OpaquePayload():
             reason = (
                 "No verified payload layout"
@@ -296,11 +311,13 @@ def assess_observation(value: Tn4Observation) -> DecodeAssessment | None:
         case ReportObservation(value=GroupReport(), extension=extra):
             return _assess_mapped_report(extra)
         case ReportObservation(value=ClockReport() as clock, extension=extra):
-            notice = (
-                "Reported weekday disagrees with the calendar date"
-                if clock.weekday_matches is False
-                else None
-            )
+            notice = None
+            if clock.reported_time is None:
+                notice = "Reported hour or minute is outside the clock range"
+            elif clock.date_supported and clock.standard_date is None:
+                notice = "Reported calendar date is invalid"
+            elif clock.weekday_matches is False:
+                notice = "Reported weekday disagrees with the calendar date"
             return _assess_mapped_report(clock.extension or extra, notice)
         case IdentityBlock():
             quality = value.quality

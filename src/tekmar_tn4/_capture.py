@@ -19,6 +19,9 @@ if TYPE_CHECKING:
 _GAP = Struct("<BBI")
 _PREFIX = Struct("<BBI")
 _INVALID_DETAIL = Struct("<BH")
+_TRAILER_FAILURE = 0x40
+_TRAILER_ACK = 1 << 3
+_TRAILER_POSITION = 7
 
 
 class CaptureEvent(IntEnum):
@@ -42,6 +45,23 @@ class InvalidCapture:
     reason: InvalidReason | int
     bit_count: int
     bits: bytes
+    trailer_position: int | None = None
+    ack_sampled: bool | None = None
+
+    @property
+    def trailer_fields(self) -> dict[str, int | str | bool]:
+        """First dominant trailer sample, not evidence of a successful transfer."""
+        if self.trailer_position is None or self.ack_sampled is None:
+            return {}
+        return {
+            "trailer_position": self.trailer_position,
+            "trailer_field": (
+                f"EOF bit {self.trailer_position}"
+                if self.trailer_position
+                else "ACK delimiter"
+            ),
+            "ack_sampled": self.ack_sampled,
+        }
 
     @classmethod
     def from_detail(cls, port: int, stamp: int, detail: bytes) -> Self | None:
@@ -54,6 +74,16 @@ class InvalidCapture:
             count % 8 and bits[-1] & ((1 << (8 - count % 8)) - 1)
         ):
             return None
+        if code & 0xF0 == _TRAILER_FAILURE:
+            return cls(
+                port,
+                stamp,
+                InvalidReason.BAD_END,
+                count,
+                bits,
+                code & _TRAILER_POSITION,
+                bool(code & _TRAILER_ACK),
+            )
         return cls(
             port,
             stamp,

@@ -1731,6 +1731,7 @@ def _capture_fields(frame: CaptureRecord | TxResult) -> dict[str, object]:
             "timestamp_ms": frame.timestamp_ms,
             "bit_count": frame.bit_count,
             "bits": frame.bits.hex(),
+            **frame.trailer_fields,
         }
     fields = _frame_fields(frame)
     if frame.rx_flags is not None:

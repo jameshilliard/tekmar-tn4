@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from .catalog import Optimum, Priority, named
 from .layouts import H_UNAVAILABLE
 
 if TYPE_CHECKING:
@@ -85,10 +86,11 @@ def temp(name: str, raw: int, *, deg_e: bool = False) -> Fields:
 
 def status_flags(value: int) -> Fields:
     setback = (value >> 1) & 7
-    return {
+    fields: Fields = {
         "enabled": value & 1,
         "setback_state": setback,
         "setback_name": SETBACK[setback],
-        "optimum_start": (value >> 4) & 3,
-        "priority": value >> 6,
     }
+    fields.update(named("optimum_start", (value >> 4) & 3, Optimum))
+    fields.update(named("priority", value >> 6, Priority))
+    return fields

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from enum import IntEnum
 from typing import TYPE_CHECKING
 
+from .catalog import Optimum, OutputStatus, SlabState, named
 from .codec import Fields, Reader, fahrenheit, integer_field, require_type, temp
 from .layouts import SETPOINT_FIELDS
 
@@ -55,13 +56,16 @@ class FanDuctStatus:
         return fahrenheit(self.coil_raw)
 
     def fields(self) -> Fields:
-        return {
-            "fan1": self.fan1,
-            "fan2": self.fan2,
-            "optimum_start": self.flags >> 4 & 3,
-            "freeze_protect": self.flags >> 6 & 1,
-            "reserved": self.flags >> 7,
-        } | (temp("duct_temp", self.duct_raw) | temp("coil_temp", self.coil_raw))
+        return (
+            named("fan1", self.fan1, OutputStatus)
+            | named("fan2", self.fan2, OutputStatus)
+            | named("optimum_start", self.flags >> 4 & 3, Optimum)
+            | {
+                "freeze_protect": self.flags >> 6 & 1,
+                "reserved": self.flags >> 7,
+            }
+            | (temp("duct_temp", self.duct_raw) | temp("coil_temp", self.coil_raw))
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,13 +88,16 @@ class SlabStatus:
         return fahrenheit(self.current_raw)
 
     def fields(self) -> Fields:
-        return {
-            "slab_status": self.flags & 7,
-            "reserved": self.flags >> 3,
-            "primary_target": self.primary,
-        } | (
-            temp("target", self.target_raw, deg_e=True)
-            | temp("current", self.current_raw)
+        return (
+            named("slab_status", self.flags & 7, SlabState)
+            | {
+                "reserved": self.flags >> 3,
+                "primary_target": self.primary,
+            }
+            | (
+                temp("target", self.target_raw, deg_e=True)
+                | temp("current", self.current_raw)
+            )
         )
 
 

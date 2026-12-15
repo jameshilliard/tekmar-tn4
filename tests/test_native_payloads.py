@@ -786,8 +786,8 @@ class PayloadTests(unittest.TestCase):
             (0x12, 0xCA00, "open", "35"),
         )
         self.assertEqual(
-            [SnowmeltPair(0x2A, n).pump_on for n in (0, 1, 2)],
-            [False, True, None],
+            [SnowmeltPair(0x2A, n).pump_on for n in (0, 1, 2, 0xFFFF)],
+            [None, True, None, False],
         )
         self.assertIsNone(SnowmeltPair(0x2B, 1).pump_on)
         self.assertIsNone(SnowmeltPair(0x19, 0xAB03).water_detection)

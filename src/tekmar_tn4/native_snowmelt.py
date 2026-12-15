@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from .protocol.tn4.payloads.snowmelt import (
         SnowmeltOperatingState,
         SnowmeltPair,
+        SnowmeltSensorFlag,
         WaterDetection,
     )
 
@@ -153,6 +154,11 @@ class SnowmeltChannel:
     def water_detection(self) -> WaterDetection | None:
         sample = self.sample(SnowmeltKey.WATER_DETECTION)
         return sample.pair.water_detection if sample is not None else None
+
+    @property
+    def sensor_flags(self) -> SnowmeltSensorFlag | None:
+        sample = self.sample(SnowmeltKey.SENSOR_FLAGS)
+        return sample.pair.sensor_flags if sample is not None else None
 
     @property
     def pump_on(self) -> bool | None:
