@@ -9,6 +9,10 @@ class ProtocolError(TekmarError):
     """Raised when a packet or message violates the tekmar protocol."""
 
 
+class SubscriptionConflictError(ProtocolError):
+    """A stream change could interrupt a cooperating Normal client."""
+
+
 class StockFirmwareError(ProtocolError):
     """A stock-style NullMethod and a valid tHA version identified the application."""
 

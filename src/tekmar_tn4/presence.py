@@ -17,7 +17,6 @@ if TYPE_CHECKING:
 
     from .session import ReportSubscription
 
-NORMAL_PRESENCE_METHOD = 0x544BF018
 _STATS = Struct("<BHH5IB")
 _CURSOR = Struct("<BH")
 _ROW = Struct("<BBBBI")

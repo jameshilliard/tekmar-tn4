@@ -21,7 +21,6 @@ from .protocol.tn4.queries import StatusRequest
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
 
-NORMAL_STATUS_CACHE_METHOD = 0x544BF019
 _STATS = Struct("<BHH4IBHHIH7H")
 _CURSOR = Struct("<BH")
 _ROW = Struct("<BHIIBBBBH")

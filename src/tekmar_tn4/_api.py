@@ -77,6 +77,7 @@ from .exceptions import (
     ProtocolError,
     ReportOverflowError,
     StockFirmwareError,
+    SubscriptionConflictError,
     TekmarError,
     TransportError,
     UnknownFieldError,
@@ -240,7 +241,7 @@ from .presence import (
     PresenceSnapshot,
     PresenceStats,
 )
-from .protocol.bridge import ClientRole, Subscriptions, SubscriptionState
+from .protocol.bridge import ClientRole, Subscriptions
 from .protocol.packet import (
     TYPE_DISPLAY,
     TYPE_GENERAL,
@@ -794,7 +795,7 @@ __all__ = [
     "Stock485Record",
     "StockFirmwareError",
     "StoredSetpointTarget",
-    "SubscriptionState",
+    "SubscriptionConflictError",
     "Subscriptions",
     "SyncMode",
     "SystemSchedule",

@@ -183,9 +183,14 @@ class TekmarTn4Client:
         """Read one raw tekmar packet."""
         return await self.session.read_packet(timeout)
 
-    async def write_packet(self, packet: Packet) -> None:
-        """Write one raw tekmar packet."""
-        await self.session.write_packet(packet)
+    async def write_packet(
+        self,
+        packet: Packet,
+        *,
+        on_sending: Callable[[], None] | None = None,
+    ) -> None:
+        """Write original bytes; notify after stream checks, before transport I/O."""
+        await self.session.write_packet(packet, on_sending=on_sending)
 
     async def read_message(self, timeout: float | None = None) -> TrpcPacket | None:
         """Read the next tRPC message, returning None on timeout."""

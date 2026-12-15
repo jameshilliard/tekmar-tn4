@@ -32,7 +32,7 @@ from .management import (
     sample_capture_counters,
     unpack_diagnostic,
 )
-from .protocol.bridge import ClientRole, UpdatePhase, UpdateSession
+from .protocol.bridge import ALL_STREAMS, ClientRole, UpdatePhase, UpdateSession
 from .protocol.packet import TYPE_TN4, TYPE_TRPC, Packet
 from .protocol.tpck import TpckParser, serialize
 from .protocol.trpc import TrpcMethod, TrpcService
@@ -69,12 +69,12 @@ def _normal_client(
     transport: PacketTransport,
     *,
     can_reconnect: bool,
-    shared: bool,
 ) -> TekmarTn4Client:
     return TekmarTn4Client(
         transport,
         can_reconnect=can_reconnect,
-        shared_gateway=shared,
+        # An attached custom gateway might be fanned out even over serial.
+        shared_gateway=True,
         reports_configured_mode=True,
         readback_methods=frozenset(
             {
@@ -423,15 +423,14 @@ class BridgeClient:
         async with self._transaction():
             if select_mode:
                 await self._set_mode(BridgeMode.NORMAL)
-            transport = _SessionTransport(
-                self._next_packet,
-                self._write_packet,
-                self._wire,
-            )
+            transport = self._session_transport()
             try:
                 yield transport
             finally:
                 await transport.close()
+
+    def _session_transport(self) -> _SessionTransport:
+        return _SessionTransport(self._next_packet, self._write_packet, self._wire)
 
     @asynccontextmanager
     async def normal(
@@ -442,17 +441,13 @@ class BridgeClient:
     ) -> AsyncIterator[TekmarTn4Client]:
         """Borrow the current physical connection for tRPC; it cannot be reopened."""
         async with self._normal_transport(select_mode=select_mode) as transport:
-            client = _normal_client(
-                transport,
-                can_reconnect=False,
-                shared=self._wire.shared,
-            )
+            client = _normal_client(transport, can_reconnect=False)
             client.session.clients = self._presence(role)
             async with client:
                 yield client
 
     def _presence(self, role: ClientRole) -> ClientPresence | None:
-        if self._features & BridgeFeature.SUBSCRIPTION_CLAIMS:
+        if self._features & BridgeFeature.NORMAL_SUBSCRIPTIONS:
             return ClientPresence(role)
         return None
 
@@ -476,11 +471,7 @@ class BridgeClient:
                     client.session.clients = bridge._presence(role)
                     yield transport
 
-        client = _normal_client(
-            _EndpointTransport(connect),
-            can_reconnect=True,
-            shared=endpoint.port is not None,
-        )
+        client = _normal_client(_EndpointTransport(connect), can_reconnect=True)
         return client
 
     @asynccontextmanager
@@ -493,6 +484,16 @@ class BridgeClient:
         if not self._features & BridgeFeature.RAW:
             msg = "gateway did not advertise binary Raw support"
             raise ProtocolError(msg)
+        # Raw changes framing for every listener. Borrow the reader for one
+        # last Normal query before handing it to the Raw dispatcher.
+        if not self._parser.literal_header and (
+            peers := self._presence(ClientRole.PYTHON)
+        ):
+            probe = _normal_client(self._session_transport(), can_reconnect=False)
+            probe.session.clients = peers
+            async with probe:
+                await peers.query()
+                peers.check(ALL_STREAMS)
         entered = False
 
         async def enter() -> None:

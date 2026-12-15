@@ -251,23 +251,25 @@ _SETPOINT = Tn4Address(0x31, 7)
 
 @unittest.skipUnless(_IMAGE, "set TEKMAR_TEST_FLASH_IMAGE to run the ARM interop suite")
 class FirmwareInteropTests(unittest.IsolatedAsyncioTestCase):
-    async def test_claims_guard_live_streams_until_last_release(self) -> None:
+    async def test_only_host_tracks_requests_until_last_release(self) -> None:
         async with _gateway_client(()) as client:
             manager = BridgeManagement(client)
             assert client.clients
             before = await manager.subscriptions()
-            assert not before.required.status_cache
+            self.assertFalse(client.clients.requested.status_cache)
             async with manager.watch_status_cache() as updates:
                 first = await manager.subscriptions()
-                assert first.required.status_cache and first.active == before.active
+                self.assertTrue(client.clients.requested.status_cache)
+                self.assertEqual(first, before)
                 await anext(updates)
-                assert (await manager.subscriptions()).active.status_cache
-                with self.assertRaisesRegex(ProtocolError, "busy"):
+                assert (await manager.subscriptions()).status_cache
+                with self.assertRaisesRegex(ProtocolError, "still requested"):
                     await manager.status_cache.set_reporting(enabled=False)
             after = await manager.subscriptions()
-            assert not after.required.status_cache and after.active.status_cache
+            self.assertFalse(client.clients.requested.status_cache)
+            self.assertTrue(after.status_cache)
             await manager.status_cache.set_reporting(enabled=False)
-            assert not (await manager.subscriptions()).active.status_cache
+            assert not (await manager.subscriptions()).status_cache
 
     async def test_snow_status_is_cached_before_subscribing(self) -> None:
         query = NativeStatusQuery(StatusRequest.SNOWMELT, bytes.fromhex("11021922"))
@@ -292,7 +294,7 @@ class FirmwareInteropTests(unittest.IsolatedAsyncioTestCase):
                 assert delta.generation == snapshot.generation + 1
             stats = await manager.status_cache.stats()
             assert stats.reporting
-            assert stats.arena_capacity == 22388
+            assert stats.arena_capacity == 22532
             assert (stats.used, stats.families.snowmelt, stats.payload_used) == (
                 2,
                 2,

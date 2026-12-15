@@ -11,8 +11,12 @@ from tekmar_tn4 import (
     BridgeClient,
     BridgeManagement,
     ClientRole,
+    ErrorSource,
+    SubscriptionConflictError,
     Subscriptions,
-    SubscriptionState,
+    TrpcMethod,
+    TrpcPacket,
+    TrpcService,
 )
 from tekmar_tn4.protocol.bridge import Announcement
 from tekmar_tn4.protocol.tpck import TpckParser
@@ -27,6 +31,8 @@ class Relay:
     def __init__(self) -> None:
         self.listeners: set[asyncio.StreamWriter] = set()
         self.sent: list[bytes] = []
+        self.echo = True
+        self.controls: list[bytes] = []
 
     def broadcast(self, frame: bytes) -> None:
         for listener in self.listeners:
@@ -47,11 +53,14 @@ class Relay:
                     if packet.data == bytes.fromhex("0101f04b54"):
                         self.broadcast(management(1, 4, bytes.fromhex("080005bffeff")))
                     elif packet.data == bytes.fromhex("011cf04b54"):
-                        self.broadcast(management(28, 4, bytes.fromhex("1f1f3f090321")))
-                    else:
-                        assert packet.data.startswith(bytes.fromhex("001af04b54"))
+                        self.broadcast(management(28, 4, bytes.fromhex("1f1f3f")))
+                    elif packet.data.startswith(bytes.fromhex("001af04b54")):
                         self.sent.append(packet.data[5:])
-                        self.broadcast(management(26, 2, packet.data[5:]))
+                        if self.echo:
+                            self.broadcast(management(26, 2, packet.data[5:]))
+                    else:
+                        self.controls.append(packet.data)
+                        self.broadcast(management(packet.data[1], 3, packet.data[5:]))
         finally:
             self.listeners.remove(writer)
 
@@ -85,12 +94,106 @@ class ClientPresenceTests(IsolatedAsyncioTestCase):
                         next(p for p in peers if not p.local).wants,
                         reading | errors,
                     )
-                    states = await BridgeManagement(second).subscriptions()
-                    self.assertEqual(states.required, reading | errors)
-                    self.assertEqual(states.active.encode(), bytes.fromhex("1f1f3f"))
+                    active = await BridgeManagement(second).subscriptions()
+                    self.assertEqual(other.requested, reading | errors)
+                    self.assertEqual(active.encode(), bytes.fromhex("1f1f3f"))
                 self.assertEqual(owner.wants, reading)
             self.assertEqual(owner.wants, Subscriptions())
             self.assertEqual((await roster(first, 2))[-1].wants, Subscriptions())
+
+    async def test_query_prevents_conflicting_updates(self) -> None:
+        relay = Relay()
+        async with (
+            listen(relay.serve) as endpoint,
+            BridgeClient.reconnecting_normal(endpoint) as first,
+            BridgeClient.reconnecting_normal(endpoint) as second,
+        ):
+            assert first.clients and second.clients
+            manager = BridgeManagement(second)
+            needs = Subscriptions(
+                reporting=True,
+                setbacks=True,
+                block_cache=True,
+                status_cache=True,
+                presence=True,
+                trace_mask=1,
+                error_mask=2,
+            )
+            async with first.clients.require(needs):
+                await roster(second, 2)
+                sending = asyncio.Event()
+                for stop in (
+                    manager.stop_trace,
+                    lambda: second.write_packet(
+                        TrpcPacket.from_bytes(
+                            bytes.fromhex("000f01000000"),
+                        ).to_packet(),
+                        on_sending=sending.set,
+                    ),
+                    lambda: manager.error_reporting.set_sources([ErrorSource.PORT_0]),
+                    lambda: manager.block_cache.set_reporting(enabled=False),
+                    lambda: manager.status_cache.set_reporting(enabled=False),
+                    lambda: second.write_message(
+                        TrpcPacket.from_bytes(bytes.fromhex("0018f04b5400")),
+                    ),
+                    lambda: second.set_reporting_state(enabled=False),
+                    lambda: second.write_message(
+                        TrpcPacket(
+                            TrpcService.UPDATE,
+                            TrpcMethod.SETBACK_ENABLE,
+                            {"enable": 0},
+                        ),
+                    ),
+                ):
+                    with self.assertRaises(SubscriptionConflictError):
+                        await stop()
+                self.assertFalse(relay.controls)
+                self.assertFalse(sending.is_set())
+                self.assertEqual(second.clients.requested, needs)
+                await manager.error_reporting.set_sources([ErrorSource.PORT_1])
+            await manager.status_cache.set_reporting(enabled=False)
+            self.assertEqual(
+                relay.controls,
+                [bytes.fromhex("000cf04b5402"), bytes.fromhex("0019f04b5400")],
+            )
+
+    async def test_unconfirmed_query_and_late_peer_keep_streams_enabled(self) -> None:
+        relay = Relay()
+        async with (
+            listen(relay.serve) as endpoint,
+            BridgeClient.reconnecting_normal(endpoint) as client,
+        ):
+            await roster(client, 1)
+            assert client.clients
+            relay.echo = False
+            with (
+                patch("tekmar_tn4.client_presence._ECHO_TIMEOUT", 0.05),
+                self.assertRaises(TimeoutError),
+            ):
+                await BridgeManagement(client).status_cache.set_reporting(enabled=False)
+            relay.echo = True
+            stop = TrpcPacket.from_bytes(bytes.fromhex("0019f04b5400"))
+            await client.clients.prepare(stop)
+            client.clients.record(b"\x02\x01abcdefgh\x04\0\0v")
+            with self.assertRaises(SubscriptionConflictError):
+                client.clients.check_write(stop)
+            self.assertFalse(relay.controls)
+
+    async def test_raw_entry_does_not_interrupt_normal_consumer(self) -> None:
+        relay = Relay()
+        async with (
+            listen(relay.serve) as endpoint,
+            BridgeClient.reconnecting_normal(endpoint) as client,
+            endpoint.connect() as wire,
+        ):
+            bridge = BridgeClient(wire)
+            await bridge.identify()
+            assert client.clients
+            async with client.clients.require(Subscriptions(presence=True)):
+                with self.assertRaises(SubscriptionConflictError):
+                    async with bridge.stream():
+                        self.fail("Raw mode selected")
+            self.assertFalse(relay.controls)
 
     async def test_second_client_discovers_first_without_a_reply_loop(self) -> None:
         relay = Relay()
@@ -182,13 +285,13 @@ class ClientPresenceTests(IsolatedAsyncioTestCase):
         ]:
             self.assertIsNone(Announcement.decode(data))
         for bad in (
-            "000000",
-            "00000000000000",
-            "200000000000",
-            "000000002000",
-            "000000000040",
+            "0000",
+            "000000000000",
+            "200000",
+            "002000",
+            "000040",
         ):
-            self.assertIsNone(SubscriptionState.decode(bytes.fromhex(bad)))
+            self.assertIsNone(Subscriptions.decode(bytes.fromhex(bad)))
         self.assertIsNone(Announcement.decode(b"\x03\x01abcdefgh\x01\0\0v"))
         example = b"\x01\xffabcdefgh\x04\x07\x211.0"
         decoded = Announcement.decode(example)

@@ -12,16 +12,24 @@ from functools import cache
 from importlib.metadata import PackageNotFoundError, version
 from typing import TYPE_CHECKING
 
-from .exceptions import ConnectionClosedError, TekmarError
+from ._bridge_diagnostics import ERROR_REPORTING_METHOD
+from .exceptions import ConnectionClosedError, SubscriptionConflictError, TekmarError
 from .protocol.bridge import (
+    ADD_SUBSCRIPTION,
+    ALL_STREAMS,
     CLIENT_PRESENCE_METHOD,
     MAX_VERSION,
+    MODE_METHOD,
+    NORMAL_BLOCK_CACHE_METHOD,
+    NORMAL_PRESENCE_METHOD,
+    NORMAL_STATUS_CACHE_METHOD,
+    NORMAL_TRACE_METHOD,
     Announcement,
     AnnouncementKind,
     ClientRole,
     Subscriptions,
 )
-from .protocol.trpc import TrpcPacket, TrpcService
+from .protocol.trpc import TrpcCommand, TrpcMethod, TrpcPacket, TrpcService
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
@@ -32,6 +40,42 @@ _MAX_CLIENTS = 256
 _ECHO_TIMEOUT = 5
 _REPLY_WINDOW = 0.5
 _LOGGER = logging.getLogger(__name__)
+_REPORTS = Subscriptions(reporting=True)
+_SETBACKS = Subscriptions(setbacks=True)
+_DIRECTORIES = {
+    NORMAL_BLOCK_CACHE_METHOD: Subscriptions(block_cache=True),
+    NORMAL_STATUS_CACHE_METHOD: Subscriptions(status_cache=True),
+    NORMAL_PRESENCE_METHOD: Subscriptions(presence=True),
+}
+_STREAM_METHODS = {
+    *_DIRECTORIES,
+    TrpcMethod.REPORTING_STATE,
+    TrpcMethod.SETBACK_ENABLE,
+    MODE_METHOD,
+    NORMAL_TRACE_METHOD,
+    ERROR_REPORTING_METHOD,
+}
+
+
+def _removals(message: TrpcPacket) -> Subscriptions | None:
+    """Identify streams an Update can remove regardless of current MCU state."""
+    if message.service is not TrpcService.UPDATE:
+        return None
+    if message.method is TrpcMethod.REPORTING_STATE:
+        return _REPORTS if message.get("state") == 0 else None
+    if message.method is TrpcMethod.SETBACK_ENABLE:
+        return _SETBACKS if message.get("enable") == 0 else None
+    method, payload = message.method_id, message.extra
+    if method == MODE_METHOD and payload.startswith(b"\x01"):
+        return ALL_STREAMS
+    if len(payload) != 1 or payload[0] & ADD_SUBSCRIPTION:
+        return None
+    mask = payload[0]
+    if method == NORMAL_TRACE_METHOD and ALL_STREAMS.trace_mask & ~mask:
+        return Subscriptions(trace_mask=ALL_STREAMS.trace_mask & ~mask)
+    if method == ERROR_REPORTING_METHOD and ALL_STREAMS.error_mask & ~mask:
+        return Subscriptions(error_mask=ALL_STREAMS.error_mask & ~mask)
+    return _DIRECTORIES.get(method) if not mask else None
 
 
 def new_session_id() -> int:
@@ -68,6 +112,7 @@ class ClientPresence:
         self._id = new_session_id()
         self._version = ""
         self._peers: dict[int, tuple[float, LinkClient]] = {}
+        self._incomplete_until = 0.0
         self._reply = asyncio.Event()
         self._changed = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
@@ -84,6 +129,48 @@ class ClientPresence:
         for request in self._requests.values():
             result |= request
         return result
+
+    @property
+    def requested(self) -> Subscriptions:
+        """Combine local needs with the latest requests heard from live peers."""
+        result = self.wants
+        for peer in self.snapshot():
+            if not peer.local:
+                result |= peer.wants
+        return result
+
+    def check(self, removals: Subscriptions) -> None:
+        if self._task is None:
+            msg = "connection ended during subscription check"
+            raise ConnectionClosedError(msg)
+        if time.monotonic() < self._incomplete_until:
+            msg = "client roster is incomplete; leaving streams unchanged"
+            raise SubscriptionConflictError(msg)
+        if self.requested.overlaps(removals):
+            msg = "stream still requested by a Normal client; leaving it enabled"
+            raise SubscriptionConflictError(msg)
+
+    async def prepare(self, message: TrpcCommand | TrpcPacket) -> None:
+        """Collect peer requests before taking the UART transaction lock."""
+        if (
+            message.service != TrpcService.UPDATE
+            or message.method_id not in _STREAM_METHODS
+        ):
+            return
+        if isinstance(message, TrpcCommand):
+            message = message.to_message()
+        if message.method is TrpcMethod.REPORTING_STATE:
+            await self.set_reports(reporting=bool(message.get("state")))
+        elif message.method is TrpcMethod.SETBACK_ENABLE:
+            await self.set_reports(setbacks=bool(message.get("enable")))
+        if removals := _removals(message):
+            await self.query()
+            self.check(removals)
+
+    def check_write(self, message: TrpcPacket) -> None:
+        """Recheck announcements that arrived while waiting for the writer."""
+        if removals := _removals(message):
+            self.check(removals)
 
     async def _confirm(self, kind: AnnouncementKind) -> None:
         if self._send is None:
@@ -133,7 +220,7 @@ class ClientPresence:
 
     @asynccontextmanager
     async def require(self, wanted: Subscriptions) -> AsyncIterator[None]:
-        """Protect streams for a scope without enabling or disabling any of them."""
+        """Advertise the streams needed in a scope without switching them on or off."""
         token = object()
         async with self._lock:
             before = self.wants
@@ -166,7 +253,7 @@ class ClientPresence:
             current = self.snapshot()
             changed = self._changed
             yield current
-            # A peer's lease can expire between our own heartbeats.
+            # A peer can expire between our own heartbeats.
             oldest = next(iter(self._peers.values()), None)
             delay = None if oldest is None else oldest[0] + _MAX_AGE - time.monotonic()
             with suppress(TimeoutError):
@@ -202,6 +289,7 @@ class ClientPresence:
         self._peers.pop(key, None)
         if len(self._peers) >= _MAX_CLIENTS:
             del self._peers[next(iter(self._peers))]
+            self._incomplete_until = time.monotonic() + _MAX_AGE
         peer = LinkClient(key, data.role, data.version, local, time.time(), data.wants)
         self._peers[key] = time.monotonic(), peer
         self._notify()

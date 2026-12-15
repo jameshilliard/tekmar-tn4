@@ -24,7 +24,6 @@ from .protocol.tn4.payloads.observations import (
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
 
-NORMAL_BLOCK_CACHE_METHOD = 0x544BF017
 _STATS = Struct("<BHH3IBHHBB")
 _CURSOR = Struct("<BH")
 _ROW = Struct("<BHIBBB")

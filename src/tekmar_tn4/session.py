@@ -11,9 +11,7 @@ from dataclasses import dataclass
 from enum import Enum, auto
 from typing import TYPE_CHECKING, Self
 
-from ._bridge_diagnostics import (
-    ERROR_REPORTING_METHOD,
-)
+from ._bridge_diagnostics import ERROR_REPORTING_METHOD
 from .constants import TN4_PORTS, ThaSetback, ThaValue
 from .exceptions import (
     ConnectionClosedError,
@@ -393,7 +391,12 @@ class TekmarTn4Session:
                 return None
             raise
 
-    async def write_packet(self, packet: Packet) -> None:
+    async def write_packet(
+        self,
+        packet: Packet,
+        *,
+        on_sending: Callable[[], None] | None = None,
+    ) -> None:
         """Write original bytes, tracking decodable tRPC commands like send()."""
         self._raise_if_unavailable()
         if packet.type == TYPE_TRPC:
@@ -402,8 +405,10 @@ class TekmarTn4Session:
             except ProtocolError:
                 pass
             else:
-                await self._write_unconfirmed(message, packet)
+                await self._write_unconfirmed(message, packet, on_sending)
                 return
+        if on_sending is not None:
+            on_sending()
         await self._write_transport(packet)
 
     async def _write_transport(self, packet: Packet) -> None:
@@ -434,8 +439,15 @@ class TekmarTn4Session:
         """Write one tRPC message."""
         await self.write_packet(message.to_packet())
 
-    async def _write_unconfirmed(self, message: TrpcPacket, packet: Packet) -> None:
+    async def _write_unconfirmed(
+        self,
+        message: TrpcPacket,
+        packet: Packet,
+        on_sending: Callable[[], None] | None = None,
+    ) -> None:
         generation = self._generation
+        if self.clients is not None:
+            await self.clients.prepare(message)
         selector = self._tracked_selector(message)
         with self._write_turn(selector) as turn:
             while True:
@@ -443,7 +455,12 @@ class TekmarTn4Session:
                     self._check_generation(generation)
                     self._raise_if_unavailable()
                     if not self._write_blocked(turn):
-                        await self._write_message_unlocked(message, selector, packet)
+                        await self._write_message_unlocked(
+                            message,
+                            selector,
+                            packet,
+                            on_sending,
+                        )
                         return
                     changed = self._writes_changed
                 await changed.wait()
@@ -453,8 +470,13 @@ class TekmarTn4Session:
         message: TrpcPacket,
         unconfirmed: ReplySelector | None,
         packet: Packet,
+        on_sending: Callable[[], None] | None,
     ) -> None:
         self._raise_if_unavailable()
+        if self.clients is not None:
+            self.clients.check_write(message)
+        if on_sending is not None:
+            on_sending()
         if (
             message.method is TrpcMethod.SETBACK_ENABLE
             and message.service is TrpcService.UPDATE
@@ -632,11 +654,6 @@ class TekmarTn4Session:
         on_sending: Callable[[], None] | None = None,
     ) -> TrpcPacket | None:
         """Wait for an update response; notify on_sending just before transport I/O."""
-        if self.clients is not None:
-            if command.method == TrpcMethod.REPORTING_STATE:
-                await self.clients.set_reports(reporting=bool(command.fields["state"]))
-            elif command.method == TrpcMethod.SETBACK_ENABLE:
-                await self.clients.set_reports(setbacks=bool(command.fields["enable"]))
         return await self._send_and_wait_response(
             command,
             response_match=response_match,
@@ -695,6 +712,9 @@ class TekmarTn4Session:
 
         self._check_generation(generation)
         self._raise_if_unavailable()
+        if self.clients is not None:
+            await self.clients.prepare(command)
+            self._check_generation(generation)
         with self._write_turn(
             self._tracked_selector(command),
         ) as turn:
@@ -1078,6 +1098,8 @@ class TekmarTn4Session:
             readback=command.method in self.readback_methods,
         )
         generation = self._generation
+        if self.clients is not None and command.service == TrpcService.UPDATE:
+            await self.clients.prepare(command)
         try:
             with self._write_turn(
                 self._tracked_selector(command),
@@ -1218,12 +1240,11 @@ class TekmarTn4Session:
         self._check_generation(generation)
         self._raise_if_unavailable()
         message = command.to_message()
-        if on_sending is not None:
-            on_sending()
         await self._write_message_unlocked(
             message,
             self._tracked_selector(command) if unconfirmed else None,
             message.to_packet(),
+            on_sending,
         )
         return message
 

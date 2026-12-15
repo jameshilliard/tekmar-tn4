@@ -9,6 +9,10 @@ from typing import Self
 
 MODE_METHOD = 0x544BF002
 ENTER_UPDATE_METHOD = 0x544BF005
+NORMAL_TRACE_METHOD = 0x544BF00B
+NORMAL_BLOCK_CACHE_METHOD = 0x544BF017
+NORMAL_PRESENCE_METHOD = 0x544BF018
+NORMAL_STATUS_CACHE_METHOD = 0x544BF019
 CLIENT_PRESENCE_METHOD = 0x544BF01A
 UPDATE_SESSION_METHOD = 0x544BF01B
 ADD_SUBSCRIPTION = 1 << 7
@@ -19,7 +23,6 @@ _PORTS = 0x1F
 _GATEWAY = 1 << 5
 _STREAM_FLAGS = 0x1F
 _STREAM_BYTES = 3
-_STATE_BYTES = 2 * _STREAM_BYTES
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -77,23 +80,19 @@ class Subscriptions:
             error_mask=errors,
         )
 
+    def overlaps(self, other: Subscriptions) -> bool:
+        return any(a & b for a, b in zip(self.encode(), other.encode(), strict=True))
 
-@dataclass(frozen=True, slots=True)
-class SubscriptionState:
-    """Atomic MCU snapshot, including claims from clients not yet heard locally."""
 
-    active: Subscriptions
-    required: Subscriptions
-
-    @classmethod
-    def decode(cls, payload: bytes) -> Self | None:
-        if len(payload) != _STATE_BYTES:
-            return None
-        active = Subscriptions.decode(payload[:_STREAM_BYTES])
-        required = Subscriptions.decode(payload[_STREAM_BYTES:])
-        if active is None or required is None:
-            return None
-        return cls(active, required)
+ALL_STREAMS = Subscriptions(
+    reporting=True,
+    block_cache=True,
+    presence=True,
+    status_cache=True,
+    setbacks=True,
+    trace_mask=_PORTS,
+    error_mask=_PORTS | _GATEWAY,
+)
 
 
 class ClientRole(IntEnum):

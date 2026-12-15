@@ -2,7 +2,7 @@
 
 ## Clients sharing the gateway
 
-With custom firmware advertising `BridgeFeature.SUBSCRIPTION_CLAIMS`, a Normal
+With custom firmware advertising `BridgeFeature.NORMAL_SUBSCRIPTIONS`, a Normal
 session automatically announces a new random connection ID. This works with
 a transparent bridge that broadcasts the gateway's output to every client;
 clients do not need to see one another's writes.
@@ -36,24 +36,32 @@ if client.clients is not None:
     for peer in await client.clients.query():
         print(peer.session_id, peer.wants)
     streams = await manager.subscriptions()
-    print(streams.active, streams.required)
+    print("MCU enabled:", streams)
+    print("Clients request:", client.clients.requested)
 ```
 
-`active` is what the MCU has enabled. `required` is the union of unexpired
-requests including yours, even if the local roster missed one. Both use
+`subscriptions()` reads the MCU's global selection. The gateway relays
+announcements but stores no client IDs, timers or per-client subscriptions.
+`requested` combines local needs with those of recently heard peers. Both use
 `Subscriptions`: reporting, setbacks, block_cache, status_cache, presence,
 trace_mask and error_mask. Bit n selects port n; bit 5 selects gateway
 errors. Capabilities describe support, not the current selection.
 
-The directory, trace and error watch contexts protect their streams
+The directory, trace and error watch contexts announce their streams
 automatically. ReportingState and SetbackEnable updates retain the
 corresponding request until disabled or disconnected. For a low-level
 consumer, `async with client.clients.require(Subscriptions(trace_mask=1)):`
-protects port 0 without enabling it. Overlapping scopes are combined.
-The MCU checks for conflicts at the change itself, not just at query time.
-Releasing a claim does not switch off the stream. Claims expire after 90
-seconds without renewal; above eight requesting sessions release may be
-delayed. Reclaim streams after reconnecting.
+requests port 0 without enabling it. Overlapping scopes are combined.
+Closing a scope or leaving the link does not switch off a stream.
+Re-establish scopes after reconnecting.
+
+Before disabling a stream, replacing a mask or entering Raw, the client
+requests fresh announcements, waits for its own echo and allows half a
+second for peers to respond. It checks again just before writing. A
+conflicting request or a truncated roster raises `SubscriptionConflictError`;
+a missing echo aborts the change. This is best effort: a late or missed
+reply, a simultaneous change or a nonparticipating client can escape
+the check. The MCU does not enforce ownership.
 
 This is discovery, not access control or a write lock. Designate one writer
 for shared settings and one updater. The [firmware handoff](firmware-management.md#shared-serial-links)
@@ -62,15 +70,12 @@ with the same endpoint to renegotiate and refresh state. Ordinary replies,
 trace configuration and mode changes still share a physical link. See the
 [wire exchange](https://github.com/jameshilliard/tekmar-tn4-firmware/blob/master/docs/tpck-bridge.md#shared-uart-clients).
 
-Custom firmware connections through `GatewayEndpoint.tcp()` assume the
-UART may be shared. A controller leaves reporting on when joining,
+Negotiated custom connections assume the UART may be shared over serial
+or TCP. A controller leaves reporting on when joining,
 rediscovering or disconnecting. Trace and error watchers ask the gateway to
 add their sources atomically, filter the resulting stream locally and leave
 the combined selection enabled on exit. They require the
-`ADDITIVE_SUBSCRIPTIONS` capability. Explicit stops affect everyone; the
-MCU rejects conflicting stops with Busy. Protected stock flags instead
-return the actual enabled state. Clients that do not announce their needs
-cannot be protected.
+`ADDITIVE_SUBSCRIPTIONS` capability. Explicit stops affect everyone.
 
 ## Device presence
 
@@ -530,8 +535,8 @@ detects a gateway reboot even when the USB adapter or TCP bridge stays
 connected. A missing subscription or response makes the monitor discard
 the old state and reopen the link without trying to restore the old trace
 mask on the lost session. This check never sends on a tN4 line, including
-when the monitor is passive. A normal stop restores the saved mask on a
-direct serial connection, but leaves shared TCP subscriptions in place.
+when the monitor is passive. A normal stop leaves the shared selection
+in place on both serial and TCP.
 An active monitor also checks a port when its first addressable peer is
 observed without a MasterPresent header. The one MasterQuery uses the
 same per-port queue as other reads; a quiet line does not cause polling.

@@ -33,7 +33,7 @@ from ._normal_block import (
 )
 from ._normal_status import status_key, status_read_terminal, status_result
 from .alert_inputs import ALERT_INPUT_METHOD, AlertInput, AlertInputReading
-from .block_cache import NORMAL_BLOCK_CACHE_METHOD, BlockCache
+from .block_cache import BlockCache
 from .client_presence import protect
 from .constants import DEFAULT_BLOCK_TIMEOUT, TN4_PORTS
 from .error_reports import ALL_SOURCES, ErrorReports, GatewayErrorCounter, source_mask
@@ -52,15 +52,18 @@ from .normal_trace import (
     NormalTrace,
     NormalTraceState,
 )
-from .presence import NORMAL_PRESENCE_METHOD, DeviceDirectory
+from .presence import DeviceDirectory
 from .protocol.bridge import (
     ADD_SUBSCRIPTION,
     CLIENT_PRESENCE_METHOD,
     ENTER_UPDATE_METHOD,
     MODE_METHOD,
+    NORMAL_BLOCK_CACHE_METHOD,
+    NORMAL_PRESENCE_METHOD,
+    NORMAL_STATUS_CACHE_METHOD,
+    NORMAL_TRACE_METHOD,
     UPDATE_SESSION_METHOD,
     Subscriptions,
-    SubscriptionState,
 )
 from .protocol.tn4.message import Tn4Address, Tn4Targets
 from .protocol.tn4.payloads.codec import require_type
@@ -82,7 +85,7 @@ from .protocol.trpc import (
     TrpcService,
 )
 from .raw import NativePortBusyError
-from .status_cache import NORMAL_STATUS_CACHE_METHOD, StatusCache
+from .status_cache import StatusCache
 from .traffic import TrafficCounters
 
 if TYPE_CHECKING:
@@ -215,7 +218,7 @@ class BridgeFeature(IntFlag):
     CLIENT_PRESENCE = 1 << 20
     UPDATE_SESSION = 1 << 21
     ADDITIVE_SUBSCRIPTIONS = 1 << 22
-    SUBSCRIPTION_CLAIMS = 1 << 23
+    NORMAL_SUBSCRIPTIONS = 1 << 23
 
 
 class BridgeMethod(IntEnum):
@@ -229,7 +232,7 @@ class BridgeMethod(IntEnum):
     LED_TEST = 0x544BF008
     ACK_MASK = 0x544BF009
     COUNTERS = 0x544BF00A
-    NORMAL_TRACE = 0x544BF00B
+    NORMAL_TRACE = NORMAL_TRACE_METHOD
     ERROR_REPORTING = ERROR_REPORTING_METHOD
     NORMAL_IDENTITY = 0x544BF00D
     TRAFFIC_COUNTS = 0x544BF00E
@@ -636,8 +639,8 @@ class BridgeManagement(_Management):
             ),
         )
 
-    async def subscriptions(self) -> SubscriptionState:
-        """Read enabled streams and the MCU union of unexpired client requests."""
+    async def subscriptions(self) -> Subscriptions:
+        """Read only the enabled MCU streams; peer requests are host-side."""
         reply = await self._exchange(
             _ExtensionCommand(
                 TrpcService.REQUEST,
@@ -645,7 +648,7 @@ class BridgeManagement(_Management):
                 payload=b"",
             ),
         )
-        state = SubscriptionState.decode(reply.extra)
+        state = Subscriptions.decode(reply.extra)
         if reply.method_id != BridgeMethod.NORMAL_SUBSCRIPTIONS or state is None:
             msg = "invalid Normal subscriptions response"
             raise ProtocolError(msg)
