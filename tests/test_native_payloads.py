@@ -1949,6 +1949,30 @@ class PayloadTests(unittest.TestCase):
                 & {"model", "corrected_product_number", "corrected_j_number"},
             )
 
+    def test_peer_message_counts_require_whole_supported_words(self) -> None:
+        for body in ("f0 04030201", "f0 aabbccdd 04030201"):
+            with self.subTest(body=body):
+                fields = decode(0x2E7, "6200 " + body)
+                self.assertNotIn("received_message_count", fields)
+                self.assertEqual(fields["transmitted_message_count"], 0x01020304)
+
+        partial = decode(0x2E7, "6200 7f 01000000 aabbcc")
+        self.assertEqual(partial["received_message_count"], 1)
+        self.assertNotIn("transmitted_message_count", partial)
+        self.assertEqual(partial["byte5_raw"], 0xAA)
+        self.assertEqual(partial["byte7_raw"], 0xCC)
+        extra = decode(0x2E7, "6200 0f 01000000 aabbccdd")
+        self.assertNotIn("transmitted_message_count", extra)
+        self.assertEqual(extra["extension_hex"], "aabbccdd")
+
+    def test_peer_transmit_counter_is_report_only(self) -> None:
+        for tail in ("", "01020304"):
+            with self.subTest(tail=tail):
+                fields = decode(0x2DF, "0102 6200 04030201" + tail)
+                self.assertEqual(fields["received_message_count"], 0x01020304)
+                self.assertNotIn("transmitted_message_count", fields)
+                self.assertEqual(fields.get("extension_hex", ""), tail)
+
     def test_registered_addressed_blocks_have_named_report_fields(self) -> None:
         registered = {
             *range(0x51),

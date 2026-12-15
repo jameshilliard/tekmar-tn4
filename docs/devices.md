@@ -190,10 +190,14 @@ not a measured energy reading. `energy_savings_hours` is time spent in the
 savings state. Missing or partial words are not substituted with zero.
 
 `state.peer_link_counters(path)` and `snapshot.peer_links` expose the peer's
-own bus error and event octets (`48`, `49`) and received-message word (`62`)
-when observed. The reported `port_id` is local to the peer; it isn't the
-gateway port in `path`. These aren't the gateway's 32-bit counters. An absent
-field is unknown, not zero. For automatic scans, the 483 provides a port
+own bus error and event octets (`48`, `49`) and message counts (`62`).
+`received_message_count` and `transmitted_message_count` are independent
+unsigned 32-bit samples. A missing or incomplete word is `None`, not zero.
+The optional transmit count tracks transmissions observed from the peer,
+not confirmed delivery. Neither counter is a gateway traffic total.
+
+The reported `port_id` is local to the peer; it isn't the gateway port
+in `path`. For automatic scans, the 483 provides a port
 selector only for reset controls on nonzero water buses. Other peers need
 an observed or explicit selector. No periodic counter reads are added.
 

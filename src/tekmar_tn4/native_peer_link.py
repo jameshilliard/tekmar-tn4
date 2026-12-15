@@ -75,23 +75,27 @@ class PeerLinkCounters:
     errors: tuple[PeerBusErrors, ...]
     events: tuple[PeerBusEvents, ...]
     received_message_count: int | None
+    transmitted_message_count: int | None = None
 
     @classmethod
     def from_blocks(cls, blocks: Mapping[BlockKey, Tn4Frame]) -> Self | None:
         errors: dict[int, PeerBusErrors] = {}
         events: dict[int, PeerBusEvents] = {}
-        received = None
+        received = transmitted = None
         for (block, port_id), frame in blocks.items():
             if block == LinkCounterBlock.BUS_ERRORS and port_id is not None:
                 errors[port_id] = PeerBusErrors.from_frame(port_id, frame)
             elif block == LinkCounterBlock.BUS_EVENTS and port_id is not None:
                 events[port_id] = PeerBusEvents.from_frame(port_id, frame)
-            elif block == LinkCounterBlock.RECEIVED_MESSAGES:
-                received = _counter(frame.decoded, "received_message_count")
-        if not errors and not events and received is None:
+            elif block == LinkCounterBlock.MESSAGE_COUNTS:
+                fields = frame.decoded
+                received = _counter(fields, "received_message_count")
+                transmitted = _counter(fields, "transmitted_message_count")
+        if not errors and not events and received is None and transmitted is None:
             return None
         return cls(
             tuple(errors[p] for p in sorted(errors)),
             tuple(events[p] for p in sorted(events)),
             received,
+            transmitted,
         )

@@ -32,7 +32,7 @@ class MenuAccess(IntEnum):
 class LinkCounterBlock(IntEnum):
     BUS_ERRORS = 0x48
     BUS_EVENTS = 0x49
-    RECEIVED_MESSAGES = 0x62
+    MESSAGE_COUNTS = 0x62
 
 
 class RoomLimit(IntEnum):
@@ -349,7 +349,10 @@ FIXED_BLOCKS: dict[int, FixedLayout] = {
     0x58: _octets("floor_cooling_enable"),
     0x5A: (("tank_id", 1), ("tank_pump_hours", 2)),
     0x5B: _octets("available_tank_pumps", "enabled_tank_pumps"),
-    LinkCounterBlock.RECEIVED_MESSAGES: (("received_message_count", 4),),
+    LinkCounterBlock.MESSAGE_COUNTS: (
+        ("received_message_count", 4),
+        ("transmitted_message_count", 4),
+    ),
     SnowmeltBlock.MELT_SETPOINT: (("melt_setpoint", 2),),
     SnowmeltBlock.IDLE_SETPOINT: (("idle_setpoint", 2),),
     SnowmeltBlock.WATER_SENSITIVITY: (("water_sensitivity", 1),),
@@ -438,6 +441,14 @@ FIXED_BLOCKS: dict[int, FixedLayout] = {
     SnowmeltBlock.BOILER_MINIMUM: (("control_id", 1), ("boiler_minimum_raw", 2)),
     SnowmeltBlock.BOILER_MAXIMUM: (("control_id", 1), ("boiler_maximum_raw", 2)),
 }
+
+
+def fixed_block_layout(block: int, *, update: bool = False) -> FixedLayout | None:
+    """Return the fixed fields for a masked report or an unmasked update."""
+    if update and block == LinkCounterBlock.MESSAGE_COUNTS:
+        # Only reports establish the optional second word on this block.
+        return FIXED_BLOCKS[block][:1]
+    return FIXED_BLOCKS.get(block)
 
 
 @dataclass(frozen=True, slots=True)

@@ -29,15 +29,15 @@ from .layouts import (
     BLOCK_SELECTORS as BLOCK_SELECTORS,
 )
 from .layouts import (
-    FIXED_BLOCKS,
+    H_UNAVAILABLE as H_UNAVAILABLE,
+)
+from .layouts import (
     LOCAL_SCHEDULE_OVERRIDE,
     MULTI_WEEK,
     SETPOINT_FIELDS,
     FixedLayout,
     FloorLimit,
-)
-from .layouts import (
-    H_UNAVAILABLE as H_UNAVAILABLE,
+    fixed_block_layout,
 )
 from .layouts import (
     SNOW_SLAB_TARGETS as SNOW_SLAB_TARGETS,
@@ -358,7 +358,7 @@ def block_metadata(block: int) -> Fields:
 def _block_fields(slots: BlockSlots) -> Fields:
     block = slots.header.block_id
     fields = slots.fields()
-    layout = FIXED_BLOCKS.get(block)
+    layout = fixed_block_layout(block)
     values = slots.supported()
     if layout is not None:
         return fields | fixed_fields(block, layout, values)
@@ -381,7 +381,7 @@ def block_update(r: Reader) -> Fields:
         "block_id": block,
     }
     # Updates have no support mask. Decode only layouts with known ordering.
-    if (layout := FIXED_BLOCKS.get(block)) is not None:
+    if (layout := fixed_block_layout(block, update=True)) is not None:
         data = r.take(sum(width for _, width in layout))
         return fields | fixed_fields(block, layout, dict(enumerate(data)))
     words = control_words(block)

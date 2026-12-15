@@ -51,6 +51,18 @@ class PeerLinkStateTests(unittest.TestCase):
         assert events.decoded["extension_hex"] == "ca35"
         assert not state.plant_configurations
 
+    def test_new_report_replaces_both_message_counts(self) -> None:
+        state = Tn4State()
+        for wire, expected in (
+            ("ff 01020304 103254fe", PeerLinkCounters((), (), 0x04030201, 0xFE543210)),
+            ("0f 01020304", PeerLinkCounters((), (), 0x04030201, None)),
+            ("f0 00000000", PeerLinkCounters((), (), None, 0)),
+            ("00", None),
+        ):
+            with self.subTest(wire=wire):
+                state.observe(block(0x62, bytes.fromhex(wire)))
+                assert state.peer_link_counters(TEST_PATH) == expected
+
     def test_partial_word_invalid_selector_and_new_address_assignment(self) -> None:
         state = Tn4State()
         state.observe(identity())
