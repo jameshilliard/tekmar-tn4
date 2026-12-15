@@ -224,6 +224,12 @@ class BridgeClient:
                 header, payload = packet.data[:5], packet.data[5:]
                 if header == bytes([response]) + key:
                     if (
+                        method is BridgeMethod.STATS
+                        and self._wire.shared
+                        and (payload[:1] != body or len(payload) != PORT_DROPS.size)
+                    ):
+                        continue
+                    if (
                         method is BridgeMethod.UPDATE_SESSION
                         and payload[1:] != body[1:]
                     ):

@@ -47,6 +47,38 @@ _W1 = _sample(9, "f201 44030001 0100 06 773100000000", flags=2)
 
 
 class TestCache(TestCase):
+    def test_identity_change_retires_only_the_previous_assignment(self) -> None:
+        other = Tn4Path(1, _PATH.subnet, _PATH.node)
+        replacement = _block(5, "00003f 499d01 ca04 02")
+        for snapshot in (False, True):
+            cache = Tn4Cache()
+            cache.apply_blocks(BlockCacheSnapshot(8, (_IDENTITY, _SENSOR)))
+            cache.apply_status(_HEAT)
+            cache.apply_status(replace(_W1, path=other))
+            if snapshot:
+                cache.apply_blocks(BlockCacheSnapshot(9, (_RELAY, replacement)))
+                assert cache.state.block(_PATH, 0x1B)
+            else:
+                cache.apply_blocks(replacement)
+            assert cache.state.block(_PATH, 0x16) is None
+            assert _IDENTITY.slot not in cache.blocks
+            assert cache.state.air_channels(_PATH) is None
+            assert set(cache.operating) == {_W1.slot}
+            assert cache.state.io_for(other)
+            cache.apply_status(_COOL)
+            assert cache.state.air_channels(_PATH)
+
+    def test_identity_move_preserves_samples_but_withdrawal_retires_them(self) -> None:
+        cache = Tn4Cache()
+        cache.apply_status(_HEAT)
+        cache.apply_blocks(_IDENTITY)
+        cache.apply_blocks(BlockCacheSnapshot(9, (replace(_IDENTITY, slot=3),)))
+        assert cache.state.air_channels(_PATH)
+        cache.apply_blocks(CacheRemoval(3, 10))
+        assert not cache.operating
+        cache.apply_blocks(_IDENTITY)
+        assert cache.state.air_channels(_PATH) is None
+
     def test_pump_availability_precedes_runtime_on_each_loop(self) -> None:
         other = Tn4Path(1, 0x45, _PATH.node)
         mix = _block(2, "4d0007 00 3400")

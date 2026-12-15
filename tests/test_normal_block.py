@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 
 from tekmar_tn4 import (
     BridgeClient,
+    BridgeFeature,
     BridgeManagement,
     ClientRole,
     NativeTransmitError,
@@ -16,9 +17,15 @@ from tekmar_tn4 import (
     Tn4BlockQuery,
     Tn4Targets,
 )
+from tekmar_tn4._observation import (
+    DeferredReadError,
+    ExpiredReadError,
+    OrderedNormalReads,
+)
 from tekmar_tn4.cli import CliError, build_parser, run
 from tekmar_tn4.native_discovery import NativeDevice
 from tekmar_tn4.native_snapshot import read_native_snapshot
+from tekmar_tn4.normal_trace import NormalNativeSession, NormalPeerCapture
 from tekmar_tn4.protocol.packet import TYPE_TRPC, Packet
 
 from .test_management import Script
@@ -57,6 +64,72 @@ class Wire(NullTransport):
 
 
 class NormalBlockTests(unittest.IsolatedAsyncioTestCase):
+    async def test_missing_terminal_checks_occupancy_without_repeating_the_read(
+        self,
+    ) -> None:
+        for reply, error in (
+            ("0406f04b540ff04b5401" + _KEY, DeferredReadError),
+            (_ADMIT + _KEY, ExpiredReadError),
+        ):
+            script = Script(
+                (_CAP, _SUPPORT),
+                (_READ + _KEY, reply),
+                ("011df04b54", "041df04b5404"),
+                ("011df04b54", "041df04b5402"),
+            )
+            async with TekmarTn4Client(script, shared_gateway=True) as client:
+                reads = OrderedNormalReads(
+                    NormalNativeSession(
+                        BridgeManagement(client),
+                        NormalPeerCapture(64, 4, None),
+                    ),
+                    BridgeFeature.ORDERED_NATIVE_RESULTS
+                    | BridgeFeature.NORMAL_OPERATIONS,
+                )
+                with (
+                    patch("tekmar_tn4.management._PORT_RECHECK_SECONDS", 0.01),
+                    self.assertRaises(error),
+                ):
+                    await reads.read_block_group(
+                        2,
+                        _QUERY,
+                        source=Tn4Address(0, 0),
+                        timeout=0.1,
+                    )
+                assert not script.rows and not client.session.report_subscription_count
+
+    async def test_occupied_port_recovery_has_an_overall_deadline(self) -> None:
+        wire = Wire()
+        async with TekmarTn4Client(wire, shared_gateway=True) as client:
+            reads = OrderedNormalReads(
+                NormalNativeSession(
+                    BridgeManagement(client),
+                    NormalPeerCapture(64, 4, None),
+                ),
+                BridgeFeature.ORDERED_NATIVE_RESULTS | BridgeFeature.NORMAL_OPERATIONS,
+            )
+            with (
+                patch("tekmar_tn4.management._PORT_RECHECK_SECONDS", 0.01),
+                patch("tekmar_tn4.management.DEFAULT_BLOCK_TIMEOUT", 0.1),
+            ):
+                task = asyncio.create_task(
+                    reads.read_block_group(
+                        2,
+                        _QUERY,
+                        source=Tn4Address(0, 0),
+                        timeout=1,
+                    ),
+                )
+                await wire.until_read()
+                wire.feed("0406f04b540ff04b5401" + _KEY)
+                await wire.expect("011df04b54")
+                wire.feed("041df04b5404")
+                await wire.expect("011df04b54")
+                async with asyncio.timeout(1):
+                    with self.assertRaises(TimeoutError):
+                        await task
+            assert not client.session.report_subscription_count
+
     async def test_deadline_covers_port_wait_and_admission(self) -> None:
         wire = Wire()
         async with TekmarTn4Client(wire) as client:

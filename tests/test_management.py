@@ -19,6 +19,8 @@ from tekmar_tn4 import (
 from tekmar_tn4.protocol.packet import TYPE_TRPC, Packet
 from tekmar_tn4.raw import NativePortBusyError
 
+from .test_bridge import build_record
+
 
 class Script(NullTransport):
     def __init__(self, *rows: tuple[str, str]) -> None:
@@ -33,6 +35,67 @@ class Script(NullTransport):
 
 
 class ManagementTest(unittest.IsolatedAsyncioTestCase):
+    async def test_shared_alert_inputs_ignore_another_channels_reply(self) -> None:
+        script = Script(
+            ("0104f04b54", "0404f04b54" + build_record(model=485, profile=1).hex()),
+            ("010010000000", "04001000000101 04001000000000"),
+            ("010010000001", "04001000000001 040010000001ff"),
+            ("010010000002", "04001000000100 04001000000201"),
+        )
+        async with TekmarTn4Client(script, shared_gateway=True) as client:
+            readings = await BridgeManagement(client).read_alert_inputs()
+            assert [reading.active for reading in readings] == [False, None, True]
+
+    async def test_operation_ports_require_a_single_valid_mask_byte(self) -> None:
+        script = Script(
+            ("011df04b54", "041df04b5411"),
+            ("011df04b54", "041df04b5400"),
+            ("011df04b54", "041df04b5420"),
+            ("011df04b54", "041df04b54"),
+            ("011df04b54", "041df04b540001"),
+            ("011df04b54", "0400000000"),
+        )
+        async with TekmarTn4Client(script) as client:
+            manager = BridgeManagement(client)
+            assert await manager.active_operation_ports() == {0, 4}
+            assert not await manager.active_operation_ports()
+            while script.rows:
+                with self.assertRaises(ProtocolError):
+                    await manager.active_operation_ports()
+
+    async def test_shared_diagnostics_require_both_shape_and_selector(self) -> None:
+        directory = "040ef04b54000101000a000000"
+        port = "040ef04b5400" + "00" * 28
+        link = "0414f04b54000200000f00000012000000feffffff"
+        timing = "0414f04b540440000000000000000000000000000000"
+        other = "0414f04b5403900200008002000071020000ffffffff"
+        script = Script(
+            ("0114f04b5404", f"{link} {other} {timing}"),
+            ("0114f04b54", f"{timing} {link}"),
+            ("010ef04b5400", f"{directory} {port}"),
+            ("010ef04b54", f"{port} {directory}"),
+            ("010ef04b540000", f"{port} 040ef04b540000011203" + "00" * 16),
+            ("010ef04b54", directory),
+        )
+        async with TekmarTn4Client(script, shared_gateway=True) as client:
+            manager = BridgeManagement(client)
+            assert await manager.port_transmit_timing(4) == PortTransmitTiming(
+                4,
+                64,
+                None,
+            )
+            assert await manager.link_service_timing() == LinkServiceTiming(
+                512,
+                15,
+                18,
+                0xFFFFFFFE,
+            )
+            assert (await manager.traffic.port(0)).port == 0
+            assert [r.path async for r in manager.traffic.devices()] == [
+                Tn4Path(1, 0x12, 3),
+            ]
+        assert not script.rows
+
     async def test_cache_walk_ignores_other_hosts_directory_and_cursor_replies(
         self,
     ) -> None:

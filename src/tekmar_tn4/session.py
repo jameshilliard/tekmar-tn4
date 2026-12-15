@@ -225,8 +225,8 @@ class TekmarTn4Session:
 
     @property
     def is_open(self) -> bool:
-        """Return whether the underlying transport is open."""
-        return self.transport.is_open
+        """A reader failure ends the session even if the socket remains open."""
+        return not self._closed and self.transport.is_open
 
     @property
     def connection_generation(self) -> int:
@@ -971,24 +971,20 @@ class TekmarTn4Session:
             if self.clients is not None and message.service is TrpcService.REPORT:
                 self.clients.record(message.extra)
             return
-        if (
-            self.clients is not None
-            and message.service is TrpcService.RESPONSE_UPDATE
-            and (
-                message.method_id == ENTER_UPDATE_METHOD
-                or (
-                    message.method_id == UPDATE_SESSION_METHOD
-                    and (notice := UpdateSession.decode(message.extra)) is not None
-                    and notice.phase is UpdatePhase.ACQUIRE
-                )
-                or (
-                    message.method_id == MODE_METHOD
-                    and message.extra.startswith(b"\x01")
-                )
-            )
-        ):
-            # Another host can switch the shared UART out of Normal mode.
-            await self.clients.stop()
+        if self.clients is not None and message.service is TrpcService.RESPONSE_UPDATE:
+            if message.method_id == MODE_METHOD and message.extra in (
+                b"\x01\x00",
+                b"\x01\x01",
+            ):
+                # Do not parse Raw bytes with the Normal decoder or send a Leave.
+                msg = "gateway switched to Raw mode; reconnect in Normal mode"
+                raise ConnectionClosedError(msg)
+            if message.method_id == ENTER_UPDATE_METHOD or (
+                message.method_id == UPDATE_SESSION_METHOD
+                and (notice := UpdateSession.decode(message.extra)) is not None
+                and notice.phase is UpdatePhase.ACQUIRE
+            ):
+                await self.clients.stop()
         if message.method_id == ERROR_REPORTING_METHOD:
             if message.service == TrpcService.REPORT:
                 if self._error_reports is not None:

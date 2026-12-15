@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 
 ALERT_INPUT_METHOD = 0x1000
 _UNKNOWN = 0xFF
-_READING_BYTES = 2
+ALERT_READING_BYTES = 2
 
 
 class AlertInput(IntEnum):
@@ -36,7 +36,7 @@ class AlertInputReading:
         if (
             message.method_id != ALERT_INPUT_METHOD
             or message.service not in (TrpcService.REPORT, TrpcService.RESPONSE_REQUEST)
-            or len(message.extra) != _READING_BYTES
+            or len(message.extra) != ALERT_READING_BYTES
         ):
             return None
         channel, value = message.extra

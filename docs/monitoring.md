@@ -60,6 +60,9 @@ with that connection. Re-establish scopes after reconnecting.
 Presence uses the same serialized packet writer as other commands but
 does not wait for an inventory walk or another outstanding reply. After a
 failed announcement the next heartbeat or peer query sends current needs.
+An acknowledged switch to Raw ends the current Normal session, including
+pending requests. Reopen once the gateway returns to Normal to announce
+a new session and restore the watches. No interrupted command is replayed.
 Normal reconnects leave a gateway running in Raw mode alone. To deliberately
 end an abandoned Raw session, use `bridge.normal(select_mode=True)` after
 checking that the Raw operator has disconnected.
@@ -195,6 +198,11 @@ device read or a command confirmation.
 Use one `Tn4Cache` per gateway connection. Consume both watchers concurrently;
 their snapshots can arrive in either order. Each call returns the paths to
 redisplay. The two directories are independent, not an atomic snapshot.
+Withdrawal or replacement of a known identity retires the previous route's
+operating samples. An identity delta also retires the old device's other
+blocks. Applications with a parallel live reducer can pass
+`live_identity=state.identity` to `apply_blocks` to check the first cached
+identity against the observed device.
 
 ```python
 import asyncio
@@ -515,7 +523,11 @@ routes; fresh reports can discover replacements.
 If a Normal read is refused as busy, only that port waits for the previous
 operation's terminal report before reconsidering the queued read. A read
 that was already admitted is not replayed after a host response deadline.
-Other ports continue receiving and reading throughout.
+If the terminal is missing, the watcher checks
+`await manager.active_operation_ports()` once a second. This reads the
+gateway only. An idle slot allows further work but does not establish
+the missing result. Recovery is bounded to 25 seconds; on timeout the
+monitor reconnects. Other ports continue receiving and reading throughout.
 Set `stale_after=seconds` (CLI `--stale-after`) to discard a path after
 that much silence on the connection. Unchanged frames renew the interval;
 expiry neither sends a probe nor claims the device has been removed.

@@ -45,6 +45,30 @@ class ErrorReportingTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ProtocolError):
             GatewayErrorCounter.decode(b"\x04" + payload[1:])
 
+    async def test_shared_mask_and_counter_replies_are_distinct(self) -> None:
+        counter = "040cf04b54" + _CRC
+        script = Script(
+            _NORMAL,
+            (_STATUS[0], f"{counter} {_STATUS[1]}"),
+            _NORMAL,
+            (
+                "010cf04b540102",
+                f"040cf04b5401 040cf04b5402020000000000000000 {counter}",
+            ),
+        )
+        async with TekmarTn4Client(script, shared_gateway=True) as client:
+            errors = ErrorReporting(client)
+            assert await errors.sources() == {ErrorSource.PORT_2}
+            assert await errors.counter(
+                ErrorSource.PORT_1,
+                ErrorReason.CRC,
+            ) == GatewayErrorCounter(
+                ErrorSource.PORT_1,
+                ErrorReason.CRC,
+                0xFFFFFFFF,
+                (1 << 31) + 1,
+            )
+
     async def test_disabled_snapshot_and_explicit_selection_in_either_mode(
         self,
     ) -> None:

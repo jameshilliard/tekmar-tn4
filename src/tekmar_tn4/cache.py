@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from ._slot_directory import CacheRemoval
 from .block_cache import BlockCacheSnapshot, CachedBlock
+from .devices.identity import DeviceIdentity
 from .devices.state import Tn4Path, Tn4State
 from .protocol.tn4.message import Tn4Frame
 from .protocol.tn4.payloads.climate import AIR_MASTER, AIR_MEMBER
@@ -13,9 +14,17 @@ from .protocol.tn4.payloads.products import INSTANCE_AVAILABILITY
 from .status_cache import CachedStatus, StatusSnapshot
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Iterable, Mapping
 
 _U32 = 0xFFFF_FFFF
+
+
+def _discard[R: (CachedBlock, CachedStatus)](
+    slots: dict[int, R],
+    paths: set[Tn4Path],
+) -> None:
+    for slot in [key for key, row in slots.items() if row.path in paths]:
+        del slots[slot]
 
 
 def _replace[R: (CachedBlock, CachedStatus)](
@@ -60,10 +69,58 @@ class Tn4Cache:
     def apply_blocks(
         self,
         event: BlockCacheSnapshot | CachedBlock | CacheRemoval,
+        *,
+        live_identity: Callable[[Tn4Path], DeviceIdentity | None] | None = None,
     ) -> set[Tn4Path]:
-        """Replace a snapshot or one slot. Return paths to redisplay."""
-        rows = event.rows if isinstance(event, BlockCacheSnapshot) else event
-        return self._rebuild(_replace(self._blocks, rows))
+        """Retire incompatible evidence before projecting the new assignment."""
+        if isinstance(event, BlockCacheSnapshot):
+            old = self._blocks.values()
+            retired = self._retired(old, event.rows, live_identity)
+            paths = _replace(self._blocks, event.rows)
+        else:
+            previous = self._blocks.get(event.slot)
+            retired = self._retired(
+                (previous,) if previous else (),
+                (event,) if isinstance(event, CachedBlock) else (),
+                live_identity,
+            )
+            # A delta vouches for just its own row. A snapshot, in contrast,
+            # supplies all the blocks belonging to the new assignment.
+            if retired:
+                _discard(self._blocks, retired)
+            paths = _replace(self._blocks, event)
+        if retired:
+            _discard(self._status, retired)
+        return self._rebuild(paths | retired)
+
+    def _retired(
+        self,
+        removed: Iterable[CachedBlock],
+        incoming: Iterable[CachedBlock],
+        live_identity: Callable[[Tn4Path], DeviceIdentity | None] | None,
+    ) -> set[Tn4Path]:
+        # Status has its own directory and may arrive before the first identity.
+        # A missing or conflicting *previously known* identity ends that binding.
+        retired = {
+            row.path
+            for row in removed
+            if row.slots.header.block_id == 0 and self.state.identity(row.path)
+        }
+        for row in incoming:
+            if row.slots.header.block_id != 0:
+                continue
+            path = row.path
+            previous = self.state.identity(path)
+            if previous is None and live_identity is not None:
+                previous = live_identity(path)
+            if previous is None:
+                continue
+            identity = DeviceIdentity.from_report(row.message.identity_block)
+            if identity is None or identity.merge(previous) is None:
+                retired.add(path)
+            else:
+                retired.discard(path)
+        return retired
 
     def apply_status(
         self,
@@ -81,12 +138,8 @@ class Tn4Cache:
 
     def forget(self, path: Tn4Path) -> set[Tn4Path]:
         """Discard both directories' evidence for a retired route."""
-        for slot, block in tuple(self._blocks.items()):
-            if block.path == path:
-                del self._blocks[slot]
-        for slot, sample in tuple(self._status.items()):
-            if sample.path == path:
-                del self._status[slot]
+        _discard(self._blocks, {path})
+        _discard(self._status, {path})
         return self._rebuild({path})
 
     def _rebuild(self, paths: set[Tn4Path]) -> set[Tn4Path]:

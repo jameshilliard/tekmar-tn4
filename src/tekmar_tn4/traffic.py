@@ -20,6 +20,17 @@ _PORT = Struct("<B7I")
 _PATH = Struct("<4B4I")
 _ENTRY = Struct("<H3B4I")
 _MAX_NATIVE_NODE = 31
+_REPLY_SIZES = {
+    0: (_DIRECTORY.size,),
+    1: (_PORT.size,),
+    _INDEX.size: (_INDEX.size, _ENTRY.size),  # End cursor or occupied row.
+    3: (_PATH.size,),
+}
+
+
+def traffic_reply_sizes(key: bytes) -> tuple[int, ...]:
+    """Distinguish port, path, and cursor replies with overlapping prefixes."""
+    return _REPLY_SIZES[len(key)]
 
 
 @dataclass(frozen=True, slots=True)

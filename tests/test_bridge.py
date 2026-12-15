@@ -546,6 +546,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             for port in range(5):
                 req = management(3, 1, bytes([port]))
                 assert await reader.readexactly(len(req)) == req
+                writer.write(management(3, 4, bytes([(port + 1) % 5]) + bytes(8)))
                 writer.write(
                     management(3, 4, struct.pack("<BII", port, high + port, high + 1)),
                 )

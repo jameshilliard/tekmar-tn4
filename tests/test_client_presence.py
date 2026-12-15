@@ -11,6 +11,7 @@ from tekmar_tn4 import (
     BridgeClient,
     BridgeManagement,
     ClientRole,
+    ConnectionClosedError,
     ErrorSource,
     SubscriptionConflictError,
     Subscriptions,
@@ -266,6 +267,34 @@ class ClientPresenceTests(IsolatedAsyncioTestCase):
                     async with bridge.stream():
                         self.fail("Raw mode selected")
             self.assertFalse(relay.controls)
+
+    async def test_raw_takeover_ends_normal_session_until_a_fresh_join(self) -> None:
+        relay = Relay()
+        async with (
+            asyncio.timeout(6),
+            listen(relay.serve) as endpoint,
+            BridgeClient.reconnecting_normal(endpoint) as client,
+        ):
+            (original,) = await roster(client, 1)
+            assert client.clients
+            async with endpoint.connect() as wire:
+                bridge = BridgeClient(wire)
+                await bridge.identify()
+                pending = asyncio.create_task(
+                    client.request_response(TrpcMethod.PROTOCOL_VERSION, timeout=None),
+                )
+                await relay.control_seen.wait()
+                async with bridge.stream(diagnostics=False):
+                    with self.assertRaisesRegex(ConnectionClosedError, "Raw"):
+                        await pending
+                    self.assertFalse(client.is_open)
+                    self.assertFalse(client.clients.snapshot())
+            await client.open()
+            (current,) = await roster(client, 1)
+            self.assertTrue(client.is_open)
+            self.assertNotEqual(current.session_id, original.session_id)
+            await client.clients.query()
+            self.assertEqual(relay.controls.count(relay.controls[0]), 1)
 
     async def test_second_client_discovers_first_without_a_reply_loop(self) -> None:
         relay = Relay()

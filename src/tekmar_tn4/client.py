@@ -150,8 +150,8 @@ class TekmarTn4Client:
 
     @property
     def is_open(self) -> bool:
-        """Return whether the underlying transport is open."""
-        return self.transport.is_open
+        """Return whether the current session is usable."""
+        return self.session.is_open
 
     @property
     def clients(self) -> ClientPresence | None:

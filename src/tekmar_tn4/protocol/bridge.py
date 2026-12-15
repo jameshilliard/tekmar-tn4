@@ -7,6 +7,8 @@ from enum import IntEnum
 from struct import Struct
 from typing import Self
 
+from tekmar_tn4.constants import TN4_PORTS
+
 MODE_METHOD = 0x544BF002
 ENTER_UPDATE_METHOD = 0x544BF005
 NORMAL_TRACE_METHOD = 0x544BF00B
@@ -19,10 +21,17 @@ ADD_SUBSCRIPTION = 1 << 7
 _UPDATE = Struct("<BQ")
 _HEADER = Struct("<BBQ3s")
 MAX_VERSION = 19
-_PORTS = 0x1F
+_PORTS = (1 << len(TN4_PORTS)) - 1
 _GATEWAY = 1 << 5
 _STREAM_FLAGS = 0x1F
 _STREAM_BYTES = 3
+
+
+def decode_port_mask(payload: bytes) -> frozenset[int] | None:
+    """Decode a single port bitmap, distinguishing idle from unknown bits."""
+    if len(payload) != 1 or payload[0] & ~_PORTS:
+        return None
+    return frozenset(port for port in TN4_PORTS if payload[0] & (1 << port))
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

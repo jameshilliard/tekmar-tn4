@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Self
 
 from ._bridge_diagnostics import (
     CAPTURE_COUNTERS,
+    ERROR_COUNTER,
     ERROR_REPORTING_METHOD,
     LINK_SERVICE_TIMING,
     LINK_TIMING_METHOD,
@@ -32,7 +33,12 @@ from ._normal_block import (
     tx_outcome,
 )
 from ._normal_status import status_key, status_read_terminal, status_result
-from .alert_inputs import ALERT_INPUT_METHOD, AlertInput, AlertInputReading
+from .alert_inputs import (
+    ALERT_INPUT_METHOD,
+    ALERT_READING_BYTES,
+    AlertInput,
+    AlertInputReading,
+)
 from .block_cache import BlockCache
 from .client_presence import protect
 from .constants import DEFAULT_BLOCK_TIMEOUT, TN4_PORTS
@@ -64,6 +70,7 @@ from .protocol.bridge import (
     NORMAL_TRACE_METHOD,
     UPDATE_SESSION_METHOD,
     Subscriptions,
+    decode_port_mask,
 )
 from .protocol.tn4.message import Tn4Address, Tn4Targets
 from .protocol.tn4.payloads.codec import require_type
@@ -86,7 +93,7 @@ from .protocol.trpc import (
 )
 from .raw import NativePortBusyError
 from .status_cache import StatusCache
-from .traffic import TrafficCounters
+from .traffic import TrafficCounters, traffic_reply_sizes
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
@@ -117,11 +124,13 @@ if TYPE_CHECKING:
     from .protocol.tn4.payloads.writes import NativeField
     from .protocol.tn4.queries import NativeStatusQuery
     from .raw import NativeBlockBatch, TxResult
+    from .session import ReportSubscription
     from .status_cache import CachedStatus, StatusSnapshot
 
 _HANDOFF_VERSION = 7  # Same build record and ISP handoff; no application traffic.
 _CAPABILITY_BYTES = 4
 _LINK_RESULT_BYTES = 2  # physical port and link outcome
+_PORT_RECHECK_SECONDS = 1.0
 _BUSY = b"\x01"
 _GATEWAY_SOURCE = Tn4Address(0, 0)
 
@@ -219,6 +228,7 @@ class BridgeFeature(IntFlag):
     UPDATE_SESSION = 1 << 21
     ADDITIVE_SUBSCRIPTIONS = 1 << 22
     NORMAL_SUBSCRIPTIONS = 1 << 23
+    NORMAL_OPERATIONS = 1 << 24
 
 
 class BridgeMethod(IntEnum):
@@ -249,6 +259,7 @@ class BridgeMethod(IntEnum):
     NORMAL_STATUS_CACHE = NORMAL_STATUS_CACHE_METHOD
     CLIENT_PRESENCE = CLIENT_PRESENCE_METHOD
     NORMAL_SUBSCRIPTIONS = 0x544BF01C
+    NORMAL_OPERATIONS = 0x544BF01D
     UPDATE_SESSION = UPDATE_SESSION_METHOD
 
     @property
@@ -405,6 +416,7 @@ class _ExtensionCommand(TrpcCommand):
 @dataclass(frozen=True, slots=True)
 class _ManagementMatch(ResponseMatch):
     prefix: bytes = b""
+    sizes: tuple[int, ...] = ()
     port_key: bytes | None = None
 
     def matches(self, message: TrpcPacket) -> bool:
@@ -421,8 +433,10 @@ class _ManagementMatch(ResponseMatch):
             return (
                 message.method_id == self.method_id and message.extra == self.port_key
             )
-        return ResponseMatch.matches(self, message) and message.extra.startswith(
-            self.prefix,
+        return (
+            ResponseMatch.matches(self, message)
+            and message.extra.startswith(self.prefix)
+            and (not self.sizes or len(message.extra) in self.sizes)
         )
 
 
@@ -446,6 +460,7 @@ class _Management:
         command: TrpcCommand,
         *,
         prefix: bytes = b"",
+        sizes: tuple[int, ...] = (),
     ) -> TrpcPacket:
         exchange = (
             self._session.update_response
@@ -461,7 +476,9 @@ class _Management:
             match = replace(match, port_key=command.payload)
         packet = await exchange(
             command,
-            response_match=replace(match, prefix=prefix) if prefix else match,
+            response_match=replace(match, prefix=prefix, sizes=sizes)
+            if prefix or sizes
+            else match,
         )
         if packet is None:
             msg = f"no reply to management method {int(command.method):#x}"
@@ -483,6 +500,19 @@ class _Management:
             raise ProtocolError(msg)
         return packet
 
+    async def _read_diagnostic(
+        self,
+        method: int,
+        key: bytes,
+        sizes: tuple[int, ...],
+    ) -> TrpcPacket:
+        """Ignore other hosts' selectors before consuming our pending reply."""
+        return await self._exchange(
+            _ExtensionCommand(TrpcService.REQUEST, method, payload=key),
+            prefix=key if self._shared else b"",
+            sizes=sizes if self._shared else (),
+        )
+
     async def capabilities(self) -> BridgeCapabilities | None:
         """Return None only for a stock-style NullMethod, never on timeout."""
         reply = await self._exchange(TrpcCommand.request(BridgeMethod.CAPABILITIES))
@@ -502,10 +532,18 @@ class ErrorReporting(_Management):
         return caps
 
     async def _command(self, service: TrpcService, data: bytes = b"") -> bytes:
-        reply = await self._exchange(
-            _ExtensionCommand(service, BridgeMethod.ERROR_REPORTING, payload=data),
-            prefix=data if service is TrpcService.UPDATE else b"",
-        )
+        method = BridgeMethod.ERROR_REPORTING
+        if service is TrpcService.REQUEST:
+            reply = await self._read_diagnostic(
+                method,
+                data,
+                (ERROR_COUNTER.size if data else 1,),
+            )
+        else:
+            reply = await self._exchange(
+                _ExtensionCommand(service, method, payload=data),
+                prefix=data,
+            )
         if reply.method_id != BridgeMethod.ERROR_REPORTING:
             msg = "error reporting method was not acknowledged"
             raise ProtocolError(msg)
@@ -735,12 +773,10 @@ class BridgeManagement(_Management):
             yield stream
 
     async def _traffic_request(self, body: bytes) -> bytes:
-        reply = await self._exchange(
-            _ExtensionCommand(
-                TrpcService.REQUEST,
-                BridgeMethod.TRAFFIC_COUNTS,
-                payload=body,
-            ),
+        reply = await self._read_diagnostic(
+            BridgeMethod.TRAFFIC_COUNTS,
+            body,
+            traffic_reply_sizes(body),
         )
         if reply.method_id != BridgeMethod.TRAFFIC_COUNTS:
             msg = "gateway does not implement traffic counters"
@@ -748,12 +784,11 @@ class BridgeManagement(_Management):
         return reply.extra
 
     async def _timing_request(self, body: bytes = b"") -> bytes:
-        reply = await self._exchange(
-            _ExtensionCommand(
-                TrpcService.REQUEST,
-                BridgeMethod.LINK_TIMING,
-                payload=body,
-            ),
+        layout = PORT_TRANSMIT_TIMING if body else LINK_SERVICE_TIMING
+        reply = await self._read_diagnostic(
+            BridgeMethod.LINK_TIMING,
+            body,
+            (layout.size,),
         )
         if reply.method_id != BridgeMethod.LINK_TIMING:
             msg = "gateway does not implement link timing diagnostics"
@@ -820,12 +855,10 @@ class BridgeManagement(_Management):
                 raise ProtocolError(msg)
             readings = []
             for channel in AlertInput:
-                reply = await self._exchange(
-                    _ExtensionCommand(
-                        TrpcService.REQUEST,
-                        ALERT_INPUT_METHOD,
-                        payload=bytes([channel]),
-                    ),
+                reply = await self._read_diagnostic(
+                    ALERT_INPUT_METHOD,
+                    bytes([channel]),
+                    (ALERT_READING_BYTES,),
                 )
                 reading = AlertInputReading.from_message(reply)
                 if reading is None or reading.channel != channel:
@@ -1244,6 +1277,46 @@ class BridgeManagement(_Management):
         )
         return await self.read_status(port, query, peer=peer, timeout=timeout)
 
+    async def active_operation_ports(self) -> frozenset[int]:
+        """Read occupied Normal operation slots without driving any field bus."""
+        method = BridgeMethod.NORMAL_OPERATIONS
+        reply = await self._exchange(TrpcCommand.request(method))
+        ports = decode_port_mask(reply.extra)
+        if reply.method_id != method or ports is None:
+            msg = "invalid Normal operation port mask"
+            raise ProtocolError(msg)
+        return ports
+
+    async def _wait_for_port(
+        self,
+        port: int,
+        events: ReportSubscription,
+        reply: TrpcPacket,
+    ) -> None:
+        boundary = False
+        while True:
+            checkpoint = asyncio.timeout(_PORT_RECHECK_SECONDS)
+            try:
+                async with checkpoint:
+                    async for packet in events:
+                        if (
+                            boundary
+                            and reply.method_id
+                            in {BridgeMethod.ERROR, packet.method_id}
+                            and _port_terminal(port, packet)
+                        ):
+                            return
+                        boundary |= packet is reply
+            except TimeoutError:
+                if not checkpoint.expired():
+                    raise
+                # Idle is ordered after the terminal, even if that report was lost.
+                if port not in await self.active_operation_ports():
+                    return
+            else:
+                msg = f"connection closed while waiting for port {port}"
+                raise ConnectionClosedError(msg)
+
     @asynccontextmanager
     async def _hold_port_until_terminal(self, port: int) -> AsyncIterator[None]:
         # Arm before sending. A terminal can arrive in the same UART burst as
@@ -1256,19 +1329,8 @@ class BridgeManagement(_Management):
                 try:
                     yield
                 except (_OccupiedPortError, _NativeResultTimeoutError) as err:
-                    method = err.reply.method_id
-                    boundary = False
-                    async for packet in events:
-                        if (
-                            boundary
-                            and method in {BridgeMethod.ERROR, packet.method_id}
-                            and _port_terminal(port, packet)
-                        ):
-                            break
-                        boundary |= packet is err.reply
-                    else:
-                        msg = f"connection closed while waiting for port {port}"
-                        raise ConnectionClosedError(msg) from None
+                    async with asyncio.timeout(DEFAULT_BLOCK_TIMEOUT):
+                        await self._wait_for_port(port, events, err.reply)
                     raise
 
     async def send_announcement(
