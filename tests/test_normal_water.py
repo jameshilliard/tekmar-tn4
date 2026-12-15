@@ -84,7 +84,7 @@ class NormalWaterTests(unittest.IsolatedAsyncioTestCase):
                 if port == healthy.port:
                     wire.feed("0410f04b54" + request)
                 else:
-                    wire.feed("0406f04b54 10f04b54 01")
+                    wire.feed("0406f04b54 10f04b54 01" + request)
             claim = frame(0x3FF, _WATER, healthy)
             wire.queue_packet(peer(claim))
             wire.feed("0210f04b54 020001000000" + claim.body.hex())

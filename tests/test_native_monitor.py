@@ -526,7 +526,7 @@ class NativeMonitorTests(unittest.IsolatedAsyncioTestCase):
             gateway.report(frame(0x3FF, b""))
             await gateway.request(_ID)
             gateway.send("0213f04b54 0300")  # Earlier completion on this port.
-            gateway.send("0406f04b54 0ff04b54 01")
+            gateway.send("0406f04b54 0ff04b54 01" + _ID)
             gateway.send("020ff04b54 03040001000000" + identity().body.hex())
             gateway.send("020ff04b54 030000")  # Truncated final report.
             gateway.send("0212f04b54 0200")  # Other port, not a release.
@@ -555,7 +555,7 @@ class NativeMonitorTests(unittest.IsolatedAsyncioTestCase):
             await gateway.setup("08")
             gateway.report(frame(0x3FF, b""))
             await gateway.request(_ID)
-            gateway.send("0406f04b54 0ff04b54 01")
+            gateway.send("0406f04b54 0ff04b54 01" + _ID)
             gateway.report(frame(0x3E7, bytes.fromhex("3507"), moved))
             gateway.send("0210f04b54 0302ff")  # A different method owned the slot.
             await gateway.request_master(moved.port)

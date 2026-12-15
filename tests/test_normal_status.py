@@ -241,7 +241,7 @@ class NormalStatusTests(unittest.IsolatedAsyncioTestCase):
             wire.feed(_SUPPORT)
             await wire.expect(_READ + _SNOW)
             wire.feed(_ADMIT + _SNOW)
-            for port, result in [(2, "0406f04b540ff04b5401"), (3, "020ff04b540302")]:
+            for port in (2, 3):
                 other = asyncio.create_task(
                     BridgeManagement(client).read_block(
                         port,
@@ -252,7 +252,9 @@ class NormalStatusTests(unittest.IsolatedAsyncioTestCase):
                 await wire.until_read(key)
                 if port == 3:
                     wire.feed("040ff04b54" + key)
-                wire.feed(result)
+                    wire.feed("020ff04b540302")
+                else:
+                    wire.feed("0406f04b540ff04b5401" + key)
                 with self.assertRaises(ProtocolError):
                     await other
                 assert not job.done()

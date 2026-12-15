@@ -988,7 +988,7 @@ class FirmwareInteropTests(unittest.IsolatedAsyncioTestCase):
                 return
             if packet.data.startswith(bytes.fromhex("040ff04b54 03")):
                 admitted.set()
-            elif packet.data == bytes.fromhex("0406f04b54 0ff04b54 01"):
+            elif packet.data.startswith(bytes.fromhex("0406f04b54 0ff04b54 01 03")):
                 rejections += 1
 
         def observe(path: Tn4Path, state: Tn4State) -> None:

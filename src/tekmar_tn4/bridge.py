@@ -423,6 +423,9 @@ class BridgeClient:
         async with self._transaction():
             if select_mode:
                 await self._set_mode(BridgeMode.NORMAL)
+            elif self._parser.literal_header:
+                msg = "gateway is in Raw mode; refusing implicit takeover"
+                raise ConnectionClosedError(msg)
             transport = self._session_transport()
             try:
                 yield transport
@@ -436,15 +439,33 @@ class BridgeClient:
     async def normal(
         self,
         *,
-        select_mode: bool = True,
+        select_mode: bool = False,
         role: ClientRole = ClientRole.PYTHON,
     ) -> AsyncIterator[TekmarTn4Client]:
-        """Borrow the current physical connection for tRPC; it cannot be reopened."""
+        """Borrow the link for tRPC. Only select_mode=True can take over Raw."""
         async with self._normal_transport(select_mode=select_mode) as transport:
             client = _normal_client(transport, can_reconnect=False)
             client.session.clients = self._presence(role)
             async with client:
                 yield client
+
+    @asynccontextmanager
+    async def diagnostics(
+        self,
+        *,
+        role: ClientRole = ClientRole.PYTHON,
+    ) -> AsyncIterator[BridgeManagement]:
+        """Use the current mode for diagnostics without selecting a mode or ACKs."""
+        if self._parser.literal_header:
+            # Drain captures while reading tRPC without taking over the Raw stream.
+            async with (
+                self._transaction(),
+                self._raw_client(lambda _: None, lambda _: None) as client,
+            ):
+                yield BridgeManagement(client)
+        else:
+            async with self.normal(role=role) as client:
+                yield BridgeManagement(client)
 
     def _presence(self, role: ClientRole) -> ClientPresence | None:
         if self._features & BridgeFeature.NORMAL_SUBSCRIPTIONS:
@@ -464,10 +485,8 @@ class BridgeClient:
         async def connect() -> AsyncIterator[_SessionTransport]:
             async with endpoint.connect() as wire:
                 bridge = cls(wire)
-                caps = await bridge.identify()
-                async with bridge._normal_transport(
-                    select_mode=caps.mode is BridgeMode.RAW,
-                ) as transport:
+                await bridge.identify()
+                async with bridge._normal_transport(select_mode=False) as transport:
                     client.session.clients = bridge._presence(role)
                     yield transport
 

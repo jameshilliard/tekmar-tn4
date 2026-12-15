@@ -132,8 +132,8 @@ class ManagementTest(unittest.IsolatedAsyncioTestCase):
         request = "010df04b5402421f"
         script = Script(
             (request, "040df04b5402421f"),
-            (request, "0406f04b540df04b5401"),
-            (request, "040df04b5402421e"),
+            (request, "0406f04b540df04b540102421f"),
+            (request, "040df04b5402421e 040df04b5402421f"),
         )
         async with TekmarTn4Client(script) as client:
             manager = BridgeManagement(client)
@@ -142,8 +142,7 @@ class ManagementTest(unittest.IsolatedAsyncioTestCase):
             await manager.request_identity(target)
             with self.assertRaisesRegex(NativePortBusyError, "busy"):
                 await manager.request_identity(target)
-            with self.assertRaisesRegex(ProtocolError, "did not accept"):
-                await manager.request_identity(target)
+            await manager.request_identity(target)
         assert not script.rows
 
     async def test_timeout_is_not_stock_identification(self) -> None:

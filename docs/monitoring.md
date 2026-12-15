@@ -53,7 +53,18 @@ corresponding request until disabled or disconnected. For a low-level
 consumer, `async with client.clients.require(Subscriptions(trace_mask=1)):`
 requests port 0 without enabling it. Overlapping scopes are combined.
 Closing a scope or leaving the link does not switch off a stream.
-Re-establish scopes after reconnecting.
+When forwarding stock requests, wrap each connection's receive loop in
+`async with client.clients.report_scope():` so its reporting requests end
+with that connection. Re-establish scopes after reconnecting.
+
+Presence uses the same serialized packet writer as other commands but
+does not wait for an inventory walk or another outstanding reply. After a
+failed announcement the next heartbeat or peer query sends current needs.
+Normal reconnects leave a gateway running in Raw mode alone. To deliberately
+end an abandoned Raw session, use `bridge.normal(select_mode=True)` after
+checking that the Raw operator has disconnected.
+`bridge.diagnostics()` (also used by the `errors` and `timing` commands)
+can attach in either mode without selecting a mode or changing link ACKs.
 
 Before disabling a stream, replacing a mask or entering Raw, the client
 requests fresh announcements, waits for its own echo and allows half a
@@ -62,6 +73,10 @@ conflicting request or a truncated roster raises `SubscriptionConflictError`;
 a missing echo aborts the change. This is best effort: a late or missed
 reply, a simultaneous change or a nonparticipating client can escape
 the check. The MCU does not enforce ownership.
+
+The client matches Normal admissions and rejections by the entire echoed
+request, including port and selector. Two simultaneous identical operations
+are still indistinguishable. Do not retry a write whose outcome is unknown.
 
 This is discovery, not access control or a write lock. Designate one writer
 for shared settings and one updater. The [firmware handoff](firmware-management.md#shared-serial-links)
@@ -107,6 +122,10 @@ shows cache occupancy, missed reports and retained read-discovered changes.
 Add `--rows` to include every cached payload. These are UART reads; they do
 not scan the field bus, change a thermostat or enable tracing. An initial
 observation or an unanswered device query is not a change.
+Each retained difference has a `category`: `telemetry` includes sensor
+samples and counters, `setting_candidate` identifies a possible change in
+a settings block, and `other` covers unclassified blocks. This is a short
+history, not the lifetime total or proof that a device skipped a report.
 
 The gateway reads missing model-specific blocks in the background even with
 no host connected. A connecting client need not start a separate field-bus

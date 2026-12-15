@@ -98,7 +98,7 @@ class NormalAnnounceTests(unittest.IsolatedAsyncioTestCase):
     async def test_busy_unsent_arbitration_and_timeout_are_distinct(self) -> None:
         cmd = LineBroadcast.group((3,), 4, enabled=True)
         for reply, expected in (
-            ("0306f04b5412f04b5401", BroadcastIssue.PORT_BUSY),
+            ("0306f04b5412f04b5401" + _GROUP, BroadcastIssue.PORT_BUSY),
             (_ADMIT + _GROUP + " " + _END + "03ff", BroadcastIssue.EXPIRED_NOT_SENT),
             (_ADMIT + _GROUP + " " + _END + "0302", FailureReason.ARBITRATION_LOST),
             (_ADMIT + _GROUP, BroadcastIssue.DEADLINE),

@@ -117,6 +117,33 @@ class NormalBlockTests(unittest.IsolatedAsyncioTestCase):
         assert json.loads(stdout.getvalue())["fields"]["schedule_id"] == 3
         assert parser.parse_args([*args, "--raw", "--ack"]).raw
 
+    async def test_shared_admissions_and_errors_must_echo_the_whole_key(self) -> None:
+        reply = _EVENT + "020001" + _TIME + _PEER
+        foreign_port = "01" + _KEY[2:]
+        foreign_slot = _KEY[:-2] + "02"
+        rejection = "0406f04b540ff04b5401"
+        script = Script(
+            (_CAP, _SUPPORT),
+            (
+                _READ + _KEY,
+                " ".join(
+                    (
+                        _ADMIT + foreign_port,
+                        rejection + foreign_port,
+                        _ADMIT + foreign_slot,
+                        rejection + foreign_slot,
+                        _ADMIT + _KEY + "00",
+                        _ADMIT + _KEY,
+                        reply,
+                    ),
+                ),
+            ),
+        )
+        async with TekmarTn4Client(script, shared_gateway=True) as client:
+            frame = await BridgeManagement(client).read_block(2, _QUERY)
+            self.assertEqual(frame.body, bytes.fromhex(_PEER))
+        assert not script.rows
+
     async def test_stale_before_admission_and_unrelated_ports_cannot_satisfy(
         self,
     ) -> None:
@@ -323,7 +350,7 @@ class NormalBlockTests(unittest.IsolatedAsyncioTestCase):
     async def test_busy_then_local_timeout_release_subscriptions(self) -> None:
         script = Script(
             (_CAP, _SUPPORT),
-            (_READ + _KEY, "0406f04b540ff04b5401"),
+            (_READ + _KEY, "0406f04b540ff04b5401" + _KEY),
             (_CAP, _SUPPORT),
             (_READ + _KEY, _ADMIT + _KEY),
         )

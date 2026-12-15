@@ -251,6 +251,11 @@ class BridgeMethod(IntEnum):
     NORMAL_SUBSCRIPTIONS = 0x544BF01C
     UPDATE_SESSION = UPDATE_SESSION_METHOD
 
+    @property
+    def echoes_port_key(self) -> bool:
+        """Port operations echo the entire request key on acceptance and rejection."""
+        return self is BridgeMethod.NORMAL_IDENTITY or self in _PORT_OPERATIONS
+
 
 _PORT_OPERATIONS = frozenset(
     {
@@ -267,7 +272,7 @@ _PORT_OPERATIONS = frozenset(
 
 def _port_events(port: int, packet: TrpcPacket) -> bool:
     if packet.method_id == BridgeMethod.ERROR:
-        return packet.extra[4:] == _BUSY
+        return packet.extra[4:6] == _BUSY + bytes([port])
     if packet.service in (TrpcService.RESPONSE_REQUEST, TrpcService.RESPONSE_UPDATE):
         return (
             packet.method_id in _PORT_OPERATIONS
@@ -400,6 +405,7 @@ class _ExtensionCommand(TrpcCommand):
 @dataclass(frozen=True, slots=True)
 class _ManagementMatch(ResponseMatch):
     prefix: bytes = b""
+    port_key: bytes | None = None
 
     def matches(self, message: TrpcPacket) -> bool:
         if self.service_ids is None or message.service_id not in self.service_ids:
@@ -407,7 +413,14 @@ class _ManagementMatch(ResponseMatch):
         if message.method_id == TrpcMethod.NULL_METHOD:
             return not message.extra
         if message.method_id == BridgeMethod.ERROR:
-            return message.extra[:4] == self.method_id.to_bytes(4, "little")
+            return message.extra[:4] == self.method_id.to_bytes(
+                4,
+                "little",
+            ) and message.extra[5:] == (self.port_key or b"")
+        if self.port_key is not None:
+            return (
+                message.method_id == self.method_id and message.extra == self.port_key
+            )
         return ResponseMatch.matches(self, message) and message.extra.startswith(
             self.prefix,
         )
@@ -440,6 +453,12 @@ class _Management:
             else self._session.request_response
         )
         match = _ManagementMatch.for_command(command)
+        if (
+            isinstance(command, _ExtensionCommand)
+            and isinstance(command.method, BridgeMethod)
+            and command.method.echoes_port_key
+        ):
+            match = replace(match, port_key=command.payload)
         packet = await exchange(
             command,
             response_match=replace(match, prefix=prefix) if prefix else match,
@@ -448,7 +467,7 @@ class _Management:
             msg = f"no reply to management method {int(command.method):#x}"
             raise TimeoutError(msg)
         if packet.method_id == BridgeMethod.ERROR:
-            reason = packet.extra[4:]
+            reason = packet.extra[4:5]
             if reason == _BUSY:
                 if command.method in _PORT_OPERATIONS:
                     raise _OccupiedPortError(packet)

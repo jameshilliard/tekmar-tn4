@@ -127,7 +127,7 @@ class NormalDiscoveryTests(unittest.IsolatedAsyncioTestCase):
         script = Script(
             (_CAP, "0401f04b54080005bf0e"),
             (_CAP, _SUPPORT),
-            (_ASK + key, "0406f04b5413f04b5401"),
+            (_ASK + key, "0406f04b5413f04b5401" + key),
             (_CAP, _SUPPORT),
             (_ASK + key, _ACCEPT + key + " " + _END + "03fd"),
             (_CAP, _SUPPORT),

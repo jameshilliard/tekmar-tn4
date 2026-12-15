@@ -7,6 +7,7 @@ import logging
 import secrets
 import time
 from contextlib import asynccontextmanager, suppress
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import cache
 from importlib.metadata import PackageNotFoundError, version
@@ -119,13 +120,13 @@ class ClientPresence:
         self._send: Callable[[TrpcPacket], Awaitable[None]] | None = None
         self._lock = asyncio.Lock()
         self._pending: tuple[bytes, asyncio.Event] | None = None
-        self._stock = Subscriptions()
+        self._report_owner = ContextVar[object | None]("report_owner", default=None)
         self._requests: dict[object, Subscriptions] = {}
 
     @property
     def wants(self) -> Subscriptions:
         """The union requested by this connection, not necessarily enabled yet."""
-        result = self._stock
+        result = Subscriptions()
         for request in self._requests.values():
             result |= request
         return result
@@ -205,8 +206,9 @@ class ClientPresence:
         """Retain this connection's stock report requirements until changed."""
         async with self._lock:
             before = self.wants
-            old = self._stock
-            self._stock = replace(
+            owner = self._report_owner.get()
+            old = self._requests.get(owner, Subscriptions())
+            self._requests[owner] = replace(
                 old,
                 reporting=old.reporting if reporting is None else reporting,
                 setbacks=old.setbacks if setbacks is None else setbacks,
@@ -215,8 +217,19 @@ class ClientPresence:
                 try:
                     await self._confirm(AnnouncementKind.PRESENT)
                 except BaseException:
-                    self._stock = old
+                    self._requests[owner] = old
                     raise
+
+    @asynccontextmanager
+    async def report_scope(self) -> AsyncIterator[None]:
+        """Bind stock reporting commands to one downstream connection."""
+        owner = object()
+        marker = self._report_owner.set(owner)
+        try:
+            yield
+        finally:
+            self._report_owner.reset(marker)
+            await self._release(owner)
 
     @asynccontextmanager
     async def require(self, wanted: Subscriptions) -> AsyncIterator[None]:
@@ -234,13 +247,16 @@ class ClientPresence:
         try:
             yield
         finally:
-            async with self._lock:
-                before = self.wants
-                del self._requests[token]
-                if self._send is not None and self.wants != before:
-                    # Missed releases are repaired by the next heartbeat or expiry.
-                    with suppress(TekmarError, OSError):
-                        await self._confirm(AnnouncementKind.PRESENT)
+            await self._release(token)
+
+    async def _release(self, token: object) -> None:
+        async with self._lock:
+            before = self.wants
+            self._requests.pop(token, None)
+            if self._send is not None and self.wants != before:
+                # Missed releases are repaired by the next heartbeat or expiry.
+                with suppress(TekmarError, OSError):
+                    await self._confirm(AnnouncementKind.PRESENT)
 
     def snapshot(self) -> tuple[LinkClient, ...]:
         """Clients heard within the last three heartbeat intervals, including self."""
@@ -331,8 +347,9 @@ class ClientPresence:
                 async with self._lock:
                     await send(self._message(AnnouncementKind.PRESENT))
             except (TekmarError, OSError) as err:
-                _LOGGER.debug("Client presence stopped: %s", err)
-                return
+                # Recompute current needs at the next heartbeat or peer query.
+                # Session shutdown and update handoff cancel this task.
+                _LOGGER.debug("Client announcement failed: %s", err)
 
     async def stop(self) -> TrpcPacket | None:
         """Forget the connection and return a best-effort departure for clean closes."""

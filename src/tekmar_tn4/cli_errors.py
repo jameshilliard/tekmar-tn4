@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING
 
 from ._bridge_diagnostics import ErrorReason, ErrorSource
 from .error_reports import ALL_SOURCES
-from .management import ErrorReporting
 from .protocol.bridge import ClientRole
 
 if TYPE_CHECKING:
@@ -93,8 +92,8 @@ async def run_errors(
     ):
         msg = f"{args.read} is not available on the selected sources"
         raise ValueError(msg)
-    async with bridge.normal(select_mode=False, role=ClientRole.CLI) as client:
-        errors = ErrorReporting(client)
+    async with bridge.diagnostics(role=ClientRole.CLI) as management:
+        errors = management.error_reporting
         if args.stop:
             await errors.set_sources(())
             emit({"sources": []})

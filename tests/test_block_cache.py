@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import aclosing
+from dataclasses import replace
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
 
@@ -83,6 +84,10 @@ class TestBlockCache(IsolatedAsyncioTestCase):
         changes = [c async for c in self.cache.changes()]
         assert len(changes) == 1
         assert changes[0].changes == (SlotChange(1, 0, 1),)
+        assert changes[0].category == "setting_candidate"
+        for block in (0x15, 0x16, 0x18, 0x1B, 0x1D, 0x43, 0x49, 0x62, 0x99):
+            assert replace(changes[0], block_id=block).category == "telemetry"
+        assert replace(changes[0], block_id=0xFFFF).category == "other"
         assert changes[0].gateway_ms == 0x1234
         assert changes[0].selector is None
         assert not self.updates

@@ -18,6 +18,7 @@ from tekmar_tn4 import (
     TrpcPacket,
     TrpcService,
 )
+from tekmar_tn4.client_presence import ClientPresence
 from tekmar_tn4.protocol.bridge import Announcement
 from tekmar_tn4.protocol.tpck import TpckParser
 
@@ -33,6 +34,7 @@ class Relay:
         self.sent: list[bytes] = []
         self.echo = True
         self.controls: list[bytes] = []
+        self.control_seen = asyncio.Event()
 
     def broadcast(self, frame: bytes) -> None:
         for listener in self.listeners:
@@ -60,6 +62,7 @@ class Relay:
                             self.broadcast(management(26, 2, packet.data[5:]))
                     else:
                         self.controls.append(packet.data)
+                        self.control_seen.set()
                         self.broadcast(management(packet.data[1], 3, packet.data[5:]))
         finally:
             self.listeners.remove(writer)
@@ -178,6 +181,75 @@ class ClientPresenceTests(IsolatedAsyncioTestCase):
             with self.assertRaises(SubscriptionConflictError):
                 client.clients.check_write(stop)
             self.assertFalse(relay.controls)
+
+    async def test_downstream_reports_last_only_for_the_owning_scope(self) -> None:
+        relay = Relay()
+        async with (
+            listen(relay.serve) as endpoint,
+            BridgeClient.reconnecting_normal(endpoint) as client,
+        ):
+            owner = client.clients
+            assert owner
+            async with owner.report_scope():
+                await owner.set_reports(setbacks=True)
+                async with owner.report_scope():
+                    await owner.set_reports(reporting=True)
+                    with self.assertRaises(SubscriptionConflictError):
+                        await client.write_message(
+                            TrpcPacket.from_bytes(bytes.fromhex("006f01000000")),
+                        )
+                    self.assertTrue(owner.wants.reporting)
+                self.assertEqual(owner.wants, Subscriptions(setbacks=True))
+            self.assertEqual(owner.wants, Subscriptions())
+            self.assertFalse(relay.controls)
+
+    async def test_busy_reader_answers_a_new_peers_stop_query(self) -> None:
+        relay = Relay()
+        async with (
+            listen(relay.serve) as endpoint,
+            BridgeClient.reconnecting_normal(endpoint) as first,
+        ):
+            assert first.clients
+            async with first.clients.require(Subscriptions(status_cache=True)):
+                # The relay leaves this stock read unanswered until cancelled.
+                read = asyncio.create_task(
+                    first.request_response(TrpcMethod.PROTOCOL_VERSION, timeout=None),
+                )
+                try:
+                    async with asyncio.timeout(3):
+                        await relay.control_seen.wait()
+                        async with BridgeClient.reconnecting_normal(endpoint) as second:
+                            manager = BridgeManagement(second)
+                            with self.assertRaises(SubscriptionConflictError):
+                                await manager.status_cache.set_reporting(enabled=False)
+                            self.assertFalse(read.done())
+                            self.assertEqual(len(relay.controls), 1)
+                finally:
+                    read.cancel()
+                    await asyncio.gather(read, return_exceptions=True)
+
+    async def test_failed_heartbeat_recovers_without_reopening(self) -> None:
+        clients = ClientPresence(ClientRole.PYTHON)
+        sent = 0
+        recovered = asyncio.Event()
+
+        async def send(packet: TrpcPacket) -> None:
+            nonlocal sent
+            sent += 1
+            if sent == 2:  # first heartbeat after the initial Join
+                msg = "temporary backpressure"
+                raise OSError(msg)
+            clients.record(packet.extra)
+            if sent > 2:
+                recovered.set()
+
+        with patch("tekmar_tn4.client_presence._HEARTBEAT", 0.01):
+            await clients.start(send)
+            try:
+                async with asyncio.timeout(1):
+                    await recovered.wait()
+            finally:
+                await clients.stop()
 
     async def test_raw_entry_does_not_interrupt_normal_consumer(self) -> None:
         relay = Relay()

@@ -1046,7 +1046,14 @@ async def _native(
                 cache = BridgeManagement(normal).block_cache
                 emit({"stats": asdict(await cache.stats())})
                 async for change in cache.changes():
-                    emit({"read_discovery": asdict(change)})
+                    emit(
+                        {
+                            "read_discovery": {
+                                **asdict(change),
+                                "category": change.category,
+                            },
+                        },
+                    )
                 if args.rows:
                     async for row in cache.rows():
                         emit(
@@ -1061,11 +1068,7 @@ async def _native(
                         )
         elif args.command == "timing":
             physical = _exclusive(bridge)
-            async with physical.normal(
-                select_mode=False,
-                role=ClientRole.CLI,
-            ) as normal:
-                management = BridgeManagement(normal)
+            async with physical.diagnostics(role=ClientRole.CLI) as management:
                 emit(
                     {
                         "service": asdict(await management.link_service_timing()),

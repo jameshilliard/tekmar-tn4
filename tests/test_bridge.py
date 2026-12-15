@@ -266,7 +266,6 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
     async def test_normal_endpoint_never_replays_an_unconfirmed_write(self) -> None:
         connections = 0
         probe = management(1, 1)
-        select = management(2, 0, bytes(2))
         update = serialize(Packet(6, bytes.fromhex("00 27010000 010002")))
 
         async def app(
@@ -280,9 +279,11 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
                 writer.write(RAW_CAPABILITIES)
                 assert await reader.readexactly(len(update)) == update
                 return  # Disconnect after receipt but before acknowledging.
-            writer.write(management(1, 4, bytes([8, 1, 5, 3])))
-            assert await reader.readexactly(len(select)) == select
-            writer.write(management(2, 3, bytes(2)))
+            if connections == 2:
+                writer.write(management(1, 4, bytes([8, 1, 5, 3])))
+                assert not await reader.read()
+                return
+            writer.write(RAW_CAPABILITIES)
             assert await reader.readexactly(len(probe)) == probe
             writer.write(RAW_CAPABILITIES)
             assert not await reader.read()
@@ -295,9 +296,11 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             async with client:
                 with self.assertRaises(ConnectionClosedError):
                     await client.set_mode(1, 2)
+            with self.assertRaisesRegex(ConnectionClosedError, "Raw mode"):
+                await client.open()
             async with client:
                 assert await BridgeManagement(client).capabilities() is not None
-            assert connections == 2
+            assert connections == 3
 
     async def test_cancelled_mode_entry_restores_before_closing(self) -> None:
         for base in (True, False):
@@ -592,7 +595,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
 
         async with listen(app) as endpoint, endpoint.connect() as wire:
             bridge = BridgeClient(wire)
-            async with bridge.normal() as client:
+            async with bridge.normal(select_mode=True) as client:
                 assert client.reports_configured_mode
                 with self.assertRaises(ProtocolError):
                     await bridge.revision()
@@ -1255,7 +1258,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         async with (
             listen(app) as endpoint,
             endpoint.connect() as wire,
-            BridgeClient(wire).normal() as client,
+            BridgeClient(wire).normal(select_mode=True) as client,
         ):
             mode = await client.set_mode(1, 2, timeout=1)
             assert mode is not None and mode.require("mode") == 1
@@ -1331,9 +1334,6 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             caps = management(1, 1)
             assert first + await reader.readexactly(len(caps) - 1) == caps
             writer.write(report + RAW_CAPABILITIES)
-            mode = management(2, 0, bytes(2))
-            assert await reader.readexactly(len(mode)) == mode
-            writer.write(management(2, 3, bytes(2)))
             req = serialize(Packet(6, bytes.fromhex("013701000001000000")))
             assert await reader.readexactly(len(req)) == req
             writer.write(

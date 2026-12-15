@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import IntEnum
 from struct import Struct
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from ._slot_directory import CacheNotice, CacheRemoval, SlotDirectory
 from .constants import TN4_PORTS
@@ -13,13 +13,19 @@ from .devices.state import Tn4Path
 from .exceptions import ProtocolError
 from .protocol.tn4.message import Tn4Message
 from .protocol.tn4.payloads.codec import Reader
-from .protocol.tn4.payloads.layouts import BLOCK_SELECTORS
+from .protocol.tn4.payloads.layouts import (
+    BLOCK_SELECTORS,
+    RELAY_STATUS,
+    LinkCounterBlock,
+)
 from .protocol.tn4.payloads.observations import (
     BLOCK_REPORT,
     BlockSlots,
     IdentityBlock,
     read_block,
 )
+from .protocol.tn4.payloads.sensors import ROOM_STATS
+from .protocol.tn4.payloads.writes import NativeField, WritableBlock
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
@@ -96,6 +102,19 @@ class ReadDiscoveredChange:
     block_id: int
     selector: int | None
     changes: tuple[SlotChange, ...]
+
+    @property
+    def category(self) -> Literal["telemetry", "setting_candidate", "other"]:
+        """Classify by block purpose, not the cause or timing of the change."""
+        block = self.block_id
+        if ROOM_STATS <= block <= RELAY_STATUS or block in LinkCounterBlock:
+            return "telemetry"
+        if block not in WritableBlock:
+            return "other"
+        # Runtime counters also have writers (for resetting the hours).
+        if WritableBlock(block).fields == (NativeField.HOURS,):
+            return "telemetry"
+        return "setting_candidate"
 
 
 def _path(port: int, subnet: int, node: int) -> Tn4Path:

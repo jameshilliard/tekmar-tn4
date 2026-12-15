@@ -190,6 +190,8 @@ class TekmarTn4Session:
             default=None,
         )
         self._transaction_lock = asyncio.Lock()
+        # Presence reports need the wire, not ownership of a pending response.
+        self._send_lock = asyncio.Lock()
         self.normal_operation_admission = asyncio.Lock()
         self.normal_edit_locks = {port: asyncio.Lock() for port in TN4_PORTS}
         self._inventory_drained = asyncio.Event()
@@ -308,7 +310,7 @@ class TekmarTn4Session:
         self._reader_error = None
         if self.clients is not None:
             try:
-                await self.clients.start(self.write_message)
+                await self.clients.start(self._announce)
             except BaseException:
                 self._closed = True
                 await self.transport.close()
@@ -333,7 +335,7 @@ class TekmarTn4Session:
             leave = await self.clients.stop()
             if leave is not None and self.transport.is_open:
                 with suppress(OSError, ConnectionClosedError):
-                    await self._write_transport(leave.to_packet())
+                    await self._write_transport(leave.to_packet(), leaving=True)
         self._finish_traces()
         self._finish_errors()
         task = self._reader_task
@@ -407,14 +409,33 @@ class TekmarTn4Session:
             else:
                 await self._write_unconfirmed(message, packet, on_sending)
                 return
-        if on_sending is not None:
-            on_sending()
-        await self._write_transport(packet)
+        await self._write_transport(packet, on_sending=on_sending)
 
-    async def _write_transport(self, packet: Packet) -> None:
-        for trace in self._traces:
-            trace.record(packet, outbound=True)
-        await self.transport.write_packet(packet)
+    async def _announce(self, message: TrpcPacket) -> None:
+        # The reader dispatches these echoes out of band, even during inventory.
+        await self._write_transport(message.to_packet())
+
+    async def _write_transport(
+        self,
+        packet: Packet,
+        *,
+        message: TrpcPacket | None = None,
+        unconfirmed: ReplySelector | None = None,
+        on_sending: Callable[[], None] | None = None,
+        leaving: bool = False,
+    ) -> None:
+        generation = self._generation
+        async with self._send_lock:
+            if not leaving:
+                self._check_generation(generation)
+                self._raise_if_unavailable()
+            if message is not None:
+                self._prepare_message(message, unconfirmed)
+            if on_sending is not None:
+                on_sending()
+            for trace in self._traces:
+                trace.record(packet, outbound=True)
+            await self.transport.write_packet(packet)
 
     async def read_message(self, timeout: float | None = None) -> TrpcPacket | None:
         """Read the next unmatched tRPC message, returning None on timeout."""
@@ -455,28 +476,23 @@ class TekmarTn4Session:
                     self._check_generation(generation)
                     self._raise_if_unavailable()
                     if not self._write_blocked(turn):
-                        await self._write_message_unlocked(
-                            message,
-                            selector,
+                        await self._write_transport(
                             packet,
-                            on_sending,
+                            message=message,
+                            unconfirmed=selector,
+                            on_sending=on_sending,
                         )
                         return
                     changed = self._writes_changed
                 await changed.wait()
 
-    async def _write_message_unlocked(
+    def _prepare_message(
         self,
         message: TrpcPacket,
         unconfirmed: ReplySelector | None,
-        packet: Packet,
-        on_sending: Callable[[], None] | None,
     ) -> None:
-        self._raise_if_unavailable()
         if self.clients is not None:
             self.clients.check_write(message)
-        if on_sending is not None:
-            on_sending()
         if (
             message.method is TrpcMethod.SETBACK_ENABLE
             and message.service is TrpcService.UPDATE
@@ -496,7 +512,6 @@ class TekmarTn4Session:
             # Register before transport I/O: the reply can arrive during drain.
             self._track_unconfirmed(unconfirmed, message)
         LOGGER.debug("Sending tekmar tN4 tRPC %s", message)
-        await self._write_transport(packet)
 
     async def wait_for_inventory_drain(self, *, timeout: float | None) -> None:
         """Wait for an earlier walk, distinguishing a lost terminator from busy I/O."""
@@ -1200,14 +1215,19 @@ class TekmarTn4Session:
             publish_match=publish_match,
             complete=complete,
         )
-        async with self._condition:
+
+        # A presence packet can be draining while a peer's reply arrives.
+        # Register synchronously at the send boundary, not in the wire queue.
+        def register() -> None:
+            if on_sending is not None:
+                on_sending()
             self._pending.append(pending)
             if (selector := self._tracked_selector(command)) is not None:
                 self._tracked_replies[future] = selector
 
         try:
             async with asyncio.timeout(timeout):
-                await self._send_unlocked(command, generation, on_sending)
+                await self._send_unlocked(command, generation, register)
                 reply = await future
                 if (
                     command.service == TrpcService.REQUEST
@@ -1240,11 +1260,11 @@ class TekmarTn4Session:
         self._check_generation(generation)
         self._raise_if_unavailable()
         message = command.to_message()
-        await self._write_message_unlocked(
-            message,
-            self._tracked_selector(command) if unconfirmed else None,
+        await self._write_transport(
             message.to_packet(),
-            on_sending,
+            message=message,
+            unconfirmed=self._tracked_selector(command) if unconfirmed else None,
+            on_sending=on_sending,
         )
         return message
 
