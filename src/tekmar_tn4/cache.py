@@ -9,6 +9,7 @@ from .block_cache import BlockCacheSnapshot, CachedBlock
 from .devices.state import Tn4Path, Tn4State
 from .protocol.tn4.message import Tn4Frame
 from .protocol.tn4.payloads.climate import AIR_MASTER, AIR_MEMBER
+from .protocol.tn4.payloads.products import INSTANCE_AVAILABILITY
 from .status_cache import CachedStatus, StatusSnapshot
 
 if TYPE_CHECKING:
@@ -105,9 +106,16 @@ class Tn4Cache:
             )
         for path in paths:
             self.state.forget(path)
-        # Identity and setup precede dependent blocks and indexed rows.
+        # A bank's first availability report invalidates its dependent rows.
+        # Mix and tank pump runtimes sort before their banks by block ID alone.
         blocks = (b for b in self._blocks.values() if b.path in paths)
-        for block in sorted(blocks, key=lambda b: b.slots.header.key):
+        for block in sorted(
+            blocks,
+            key=lambda b: (
+                b.slots.header.block_id in INSTANCE_AVAILABILITY,
+                b.slots.header.key,
+            ),
+        ):
             self.state.restore(
                 Tn4Frame(block.path.port, 0, block.message.to_bytes(), from_cache=True),
             )

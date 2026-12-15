@@ -47,6 +47,33 @@ _W1 = _sample(9, "f201 44030001 0100 06 773100000000", flags=2)
 
 
 class TestCache(TestCase):
+    def test_pump_availability_precedes_runtime_on_each_loop(self) -> None:
+        other = Tn4Path(1, 0x45, _PATH.node)
+        mix = _block(2, "4d0007 00 3400")
+        bank = _block(3, "500003 0101")
+        tank = _block(4, "5a0007 01 6700")
+        rows = (
+            mix,
+            bank,
+            tank,
+            _block(5, "5b0003 0202"),
+            replace(_block(6, "4d0007 00 5600"), path=other),
+            replace(bank, slot=7, path=other),
+        )
+        for order in (rows, tuple(reversed(rows))):
+            cache = Tn4Cache()
+            cache.apply_blocks(BlockCacheSnapshot(8, order))
+            cache.apply_status(_HEAT)
+            for row in rows:
+                restored = cache.state.block(row.path, *row.slots.header.key)
+                assert restored and restored.message.payload == row.payload
+            cache.apply_blocks(CacheRemoval(mix.slot, 9))
+            assert cache.state.block(_PATH, 0x4D, 0) is None
+            assert cache.state.block(_PATH, 0x5A, 1)
+            assert cache.state.block(other, 0x4D, 0)
+            cache.apply_blocks(mix)
+            assert cache.state.block(_PATH, 0x4D, 0)
+
     def test_cold_attach_and_deltas_are_equivalent(self) -> None:
         cache = Tn4Cache()
         blocks = BlockCacheSnapshot(8, (_SENSOR, _RELAY, _IDENTITY))
