@@ -632,6 +632,11 @@ class TekmarTn4Session:
         on_sending: Callable[[], None] | None = None,
     ) -> TrpcPacket | None:
         """Wait for an update response; notify on_sending just before transport I/O."""
+        if self.clients is not None:
+            if command.method == TrpcMethod.REPORTING_STATE:
+                await self.clients.set_reports(reporting=bool(command.fields["state"]))
+            elif command.method == TrpcMethod.SETBACK_ENABLE:
+                await self.clients.set_reports(setbacks=bool(command.fields["enable"]))
         return await self._send_and_wait_response(
             command,
             response_match=response_match,

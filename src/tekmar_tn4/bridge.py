@@ -452,7 +452,7 @@ class BridgeClient:
                 yield client
 
     def _presence(self, role: ClientRole) -> ClientPresence | None:
-        if self._features & BridgeFeature.CLIENT_PRESENCE:
+        if self._features & BridgeFeature.SUBSCRIPTION_CLAIMS:
             return ClientPresence(role)
         return None
 

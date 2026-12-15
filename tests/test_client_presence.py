@@ -7,7 +7,13 @@ from typing import TYPE_CHECKING
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
 
-from tekmar_tn4 import BridgeClient, ClientRole
+from tekmar_tn4 import (
+    BridgeClient,
+    BridgeManagement,
+    ClientRole,
+    Subscriptions,
+    SubscriptionState,
+)
 from tekmar_tn4.protocol.bridge import Announcement
 from tekmar_tn4.protocol.tpck import TpckParser
 
@@ -39,7 +45,9 @@ class Relay:
                     if (packet := parser.feed(byte)) is None:
                         continue
                     if packet.data == bytes.fromhex("0101f04b54"):
-                        self.broadcast(management(1, 4, bytes.fromhex("080005bffe1f")))
+                        self.broadcast(management(1, 4, bytes.fromhex("080005bffeff")))
+                    elif packet.data == bytes.fromhex("011cf04b54"):
+                        self.broadcast(management(28, 4, bytes.fromhex("1f1f3f090321")))
                     else:
                         assert packet.data.startswith(bytes.fromhex("001af04b54"))
                         self.sent.append(packet.data[5:])
@@ -58,6 +66,32 @@ async def roster(client: TekmarTn4Client, n: int) -> tuple[LinkClient, ...]:
 
 
 class ClientPresenceTests(IsolatedAsyncioTestCase):
+    async def test_query_renews_union_and_releases_only_this_scope(self) -> None:
+        relay = Relay()
+        async with (
+            listen(relay.serve) as endpoint,
+            BridgeClient.reconnecting_normal(endpoint) as first,
+            BridgeClient.reconnecting_normal(endpoint) as second,
+        ):
+            owner, other = first.clients, second.clients
+            assert owner and other
+            await roster(second, 2)
+            reading = Subscriptions(reporting=True, presence=True, trace_mask=1)
+            errors = Subscriptions(trace_mask=3, error_mask=33)
+            async with owner.require(reading):
+                async with owner.require(errors):
+                    peers = await other.query()
+                    self.assertEqual(
+                        next(p for p in peers if not p.local).wants,
+                        reading | errors,
+                    )
+                    states = await BridgeManagement(second).subscriptions()
+                    self.assertEqual(states.required, reading | errors)
+                    self.assertEqual(states.active.encode(), bytes.fromhex("1f1f3f"))
+                self.assertEqual(owner.wants, reading)
+            self.assertEqual(owner.wants, Subscriptions())
+            self.assertEqual((await roster(first, 2))[-1].wants, Subscriptions())
+
     async def test_second_client_discovers_first_without_a_reply_loop(self) -> None:
         relay = Relay()
         async with listen(relay.serve) as endpoint:
@@ -104,7 +138,7 @@ class ClientPresenceTests(IsolatedAsyncioTestCase):
                 for client in clients:
                     rows = await roster(client, 3)
                     self.assertEqual(sum(peer.local for peer in rows), 1)
-                relay.broadcast(management(26, 2, b"\x02\x04abcdefgh2.1"))
+                relay.broadcast(management(26, 2, b"\x02\x04abcdefgh\0\0\x002.1"))
                 await roster(clients[0], 4)
                 # Miss the foreign client's departure. Its heartbeat is absent.
                 with patch("tekmar_tn4.client_presence._MAX_AGE", 0):
@@ -147,7 +181,16 @@ class ClientPresenceTests(IsolatedAsyncioTestCase):
             b"\x01" * 33,
         ]:
             self.assertIsNone(Announcement.decode(data))
-        example = b"\x01\xffabcdefgh1.0"
+        for bad in (
+            "000000",
+            "00000000000000",
+            "200000000000",
+            "000000002000",
+            "000000000040",
+        ):
+            self.assertIsNone(SubscriptionState.decode(bytes.fromhex(bad)))
+        self.assertIsNone(Announcement.decode(b"\x03\x01abcdefgh\x01\0\0v"))
+        example = b"\x01\xffabcdefgh\x04\x07\x211.0"
         decoded = Announcement.decode(example)
         assert decoded is not None
         self.assertEqual(decoded.encode(), example)

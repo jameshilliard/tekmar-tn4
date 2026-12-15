@@ -2,7 +2,7 @@
 
 ## Clients sharing the gateway
 
-With custom firmware advertising `BridgeFeature.CLIENT_PRESENCE`, a Normal
+With custom firmware advertising `BridgeFeature.SUBSCRIPTION_CLAIMS`, a Normal
 session automatically announces a new random connection ID. This works with
 a transparent bridge that broadcasts the gateway's output to every client;
 clients do not need to see one another's writes.
@@ -24,6 +24,37 @@ an orderly close announces departure, and silent peers expire in 90 seconds.
 Reconnecting creates a new ID and a new roster. No host or user names are
 sent. Older clients, vendor mode, Raw and ROM ISP do not participate.
 
+Use `await client.clients.query()` to prompt other clients to re-announce.
+The result includes recent sessions and may miss late replies. Use
+`updates()` for ongoing changes. The MCU answers a separate atomic query:
+
+```python
+from tekmar_tn4 import BridgeManagement
+
+manager = BridgeManagement(client)
+if client.clients is not None:
+    for peer in await client.clients.query():
+        print(peer.session_id, peer.wants)
+    streams = await manager.subscriptions()
+    print(streams.active, streams.required)
+```
+
+`active` is what the MCU has enabled. `required` is the union of unexpired
+requests including yours, even if the local roster missed one. Both use
+`Subscriptions`: reporting, setbacks, block_cache, status_cache, presence,
+trace_mask and error_mask. Bit n selects port n; bit 5 selects gateway
+errors. Capabilities describe support, not the current selection.
+
+The directory, trace and error watch contexts protect their streams
+automatically. ReportingState and SetbackEnable updates retain the
+corresponding request until disabled or disconnected. For a low-level
+consumer, `async with client.clients.require(Subscriptions(trace_mask=1)):`
+protects port 0 without enabling it. Overlapping scopes are combined.
+The MCU checks for conflicts at the change itself, not just at query time.
+Releasing a claim does not switch off the stream. Claims expire after 90
+seconds without renewal; above eight requesting sessions release may be
+delayed. Reclaim streams after reconnecting.
+
 This is discovery, not access control or a write lock. Designate one writer
 for shared settings and one updater. The [firmware handoff](firmware-management.md#shared-serial-links)
 uses a separate update ID. An observing client stops sending, then reconnects
@@ -36,8 +67,10 @@ UART may be shared. A controller leaves reporting on when joining,
 rediscovering or disconnecting. Trace and error watchers ask the gateway to
 add their sources atomically, filter the resulting stream locally and leave
 the combined selection enabled on exit. They require the
-`ADDITIVE_SUBSCRIPTIONS` capability. Explicit stop commands still clear
-the selection for **everyone**. Only use them when no other client needs it.
+`ADDITIVE_SUBSCRIPTIONS` capability. Explicit stops affect everyone; the
+MCU rejects conflicting stops with Busy. Protected stock flags instead
+return the actual enabled state. Clients that do not announce their needs
+cannot be protected.
 
 ## Device presence
 

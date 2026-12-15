@@ -6,19 +6,20 @@ import asyncio
 import logging
 import secrets
 import time
-from contextlib import suppress
-from dataclasses import dataclass
+from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass, replace
 from functools import cache
 from importlib.metadata import PackageNotFoundError, version
 from typing import TYPE_CHECKING
 
-from .exceptions import TekmarError
+from .exceptions import ConnectionClosedError, TekmarError
 from .protocol.bridge import (
     CLIENT_PRESENCE_METHOD,
     MAX_VERSION,
     Announcement,
     AnnouncementKind,
     ClientRole,
+    Subscriptions,
 )
 from .protocol.trpc import TrpcPacket, TrpcService
 
@@ -28,6 +29,8 @@ if TYPE_CHECKING:
 _HEARTBEAT = 30
 _MAX_AGE = 3 * _HEARTBEAT
 _MAX_CLIENTS = 256
+_ECHO_TIMEOUT = 5
+_REPLY_WINDOW = 0.5
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -54,6 +57,7 @@ class LinkClient:
     version: str
     local: bool
     last_seen: float
+    wants: Subscriptions
 
 
 class ClientPresence:
@@ -67,6 +71,89 @@ class ClientPresence:
         self._reply = asyncio.Event()
         self._changed = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
+        self._send: Callable[[TrpcPacket], Awaitable[None]] | None = None
+        self._lock = asyncio.Lock()
+        self._pending: tuple[bytes, asyncio.Event] | None = None
+        self._stock = Subscriptions()
+        self._requests: dict[object, Subscriptions] = {}
+
+    @property
+    def wants(self) -> Subscriptions:
+        """The union requested by this connection, not necessarily enabled yet."""
+        result = self._stock
+        for request in self._requests.values():
+            result |= request
+        return result
+
+    async def _confirm(self, kind: AnnouncementKind) -> None:
+        if self._send is None:
+            msg = "client presence is not running"
+            raise ConnectionClosedError(msg)
+        packet = self._message(kind)
+        event = asyncio.Event()
+        self._pending = packet.extra, event
+        try:
+            await self._send(packet)
+            async with asyncio.timeout(_ECHO_TIMEOUT):
+                await event.wait()
+            if self._task is None:
+                msg = "connection closed before client announcement was confirmed"
+                raise ConnectionClosedError(msg)
+        finally:
+            self._pending = None
+
+    async def query(self) -> tuple[LinkClient, ...]:
+        """Prompt peers to respond; later or missed replies remain possible."""
+        async with self._lock:
+            await self._confirm(AnnouncementKind.JOIN)
+        await asyncio.sleep(_REPLY_WINDOW)
+        return self.snapshot()
+
+    async def set_reports(
+        self,
+        *,
+        reporting: bool | None = None,
+        setbacks: bool | None = None,
+    ) -> None:
+        """Retain this connection's stock report requirements until changed."""
+        async with self._lock:
+            before = self.wants
+            old = self._stock
+            self._stock = replace(
+                old,
+                reporting=old.reporting if reporting is None else reporting,
+                setbacks=old.setbacks if setbacks is None else setbacks,
+            )
+            if before != self.wants:
+                try:
+                    await self._confirm(AnnouncementKind.PRESENT)
+                except BaseException:
+                    self._stock = old
+                    raise
+
+    @asynccontextmanager
+    async def require(self, wanted: Subscriptions) -> AsyncIterator[None]:
+        """Protect streams for a scope without enabling or disabling any of them."""
+        token = object()
+        async with self._lock:
+            before = self.wants
+            self._requests[token] = wanted
+            if self.wants != before:
+                try:
+                    await self._confirm(AnnouncementKind.PRESENT)
+                except BaseException:
+                    del self._requests[token]
+                    raise
+        try:
+            yield
+        finally:
+            async with self._lock:
+                before = self.wants
+                del self._requests[token]
+                if self._send is not None and self.wants != before:
+                    # Missed releases are repaired by the next heartbeat or expiry.
+                    with suppress(TekmarError, OSError):
+                        await self._confirm(AnnouncementKind.PRESENT)
 
     def snapshot(self) -> tuple[LinkClient, ...]:
         """Clients heard within the last three heartbeat intervals, including self."""
@@ -108,17 +195,20 @@ class ClientPresence:
                 self._notify()
             return
         local = key == self._id
+        if local and self._pending is not None and payload == self._pending[0]:
+            self._pending[1].set()
         if not local and data.kind is AnnouncementKind.JOIN:
             self._reply.set()
         self._peers.pop(key, None)
         if len(self._peers) >= _MAX_CLIENTS:
             del self._peers[next(iter(self._peers))]
-        peer = LinkClient(key, data.role, data.version, local, time.time())
+        peer = LinkClient(key, data.role, data.version, local, time.time(), data.wants)
         self._peers[key] = time.monotonic(), peer
         self._notify()
 
     def _message(self, kind: AnnouncementKind) -> TrpcPacket:
-        record = Announcement(kind, self._role, self._id, self._version)
+        wants = Subscriptions() if kind == AnnouncementKind.LEAVE else self.wants
+        record = Announcement(kind, self._role, self._id, self._version, wants)
         return TrpcPacket(
             TrpcService.UPDATE,
             CLIENT_PRESENCE_METHOD,
@@ -127,6 +217,7 @@ class ClientPresence:
 
     async def start(self, send: Callable[[TrpcPacket], Awaitable[None]]) -> None:
         self._version = await asyncio.to_thread(_version)
+        self._send = send
         self._task = asyncio.create_task(
             self._announce(send),
             name="tN4 client presence",
@@ -149,7 +240,8 @@ class ClientPresence:
             self._expire()
             self._reply.clear()
             try:
-                await send(self._message(AnnouncementKind.PRESENT))
+                async with self._lock:
+                    await send(self._message(AnnouncementKind.PRESENT))
             except (TekmarError, OSError) as err:
                 _LOGGER.debug("Client presence stopped: %s", err)
                 return
@@ -157,6 +249,9 @@ class ClientPresence:
     async def stop(self) -> TrpcPacket | None:
         """Forget the connection and return a best-effort departure for clean closes."""
         task, self._task = self._task, None
+        self._send = None
+        if self._pending is not None:
+            self._pending[1].set()
         if task is None:
             return None
         task.cancel()
@@ -165,3 +260,16 @@ class ClientPresence:
         self._peers.clear()
         self._notify()
         return self._message(AnnouncementKind.LEAVE)
+
+
+@asynccontextmanager
+async def protect(
+    clients: ClientPresence | None,
+    wanted: Subscriptions,
+) -> AsyncIterator[None]:
+    """Only a negotiated Normal connection can advertise stream requirements."""
+    if clients is None:
+        yield
+    else:
+        async with clients.require(wanted):
+            yield

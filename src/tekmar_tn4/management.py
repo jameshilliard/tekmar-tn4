@@ -34,6 +34,7 @@ from ._normal_block import (
 from ._normal_status import status_key, status_read_terminal, status_result
 from .alert_inputs import ALERT_INPUT_METHOD, AlertInput, AlertInputReading
 from .block_cache import NORMAL_BLOCK_CACHE_METHOD, BlockCache
+from .client_presence import protect
 from .constants import DEFAULT_BLOCK_TIMEOUT, TN4_PORTS
 from .error_reports import ALL_SOURCES, ErrorReports, GatewayErrorCounter, source_mask
 from .exceptions import ConnectionClosedError, ProtocolError, TekmarError
@@ -58,6 +59,8 @@ from .protocol.bridge import (
     ENTER_UPDATE_METHOD,
     MODE_METHOD,
     UPDATE_SESSION_METHOD,
+    Subscriptions,
+    SubscriptionState,
 )
 from .protocol.tn4.message import Tn4Address, Tn4Targets
 from .protocol.tn4.payloads.codec import require_type
@@ -212,6 +215,7 @@ class BridgeFeature(IntFlag):
     CLIENT_PRESENCE = 1 << 20
     UPDATE_SESSION = 1 << 21
     ADDITIVE_SUBSCRIPTIONS = 1 << 22
+    SUBSCRIPTION_CLAIMS = 1 << 23
 
 
 class BridgeMethod(IntEnum):
@@ -241,6 +245,7 @@ class BridgeMethod(IntEnum):
     NORMAL_PRESENCE = NORMAL_PRESENCE_METHOD
     NORMAL_STATUS_CACHE = NORMAL_STATUS_CACHE_METHOD
     CLIENT_PRESENCE = CLIENT_PRESENCE_METHOD
+    NORMAL_SUBSCRIPTIONS = 0x544BF01C
     UPDATE_SESSION = UPDATE_SESSION_METHOD
 
 
@@ -553,8 +558,12 @@ class ErrorReporting(_Management):
                 raise ValueError(msg)
             reports.select(mask, additive=self._shared)
             if self._shared:
-                await self._set_mask(self._subscription(caps, mask))
-                yield reports
+                async with protect(
+                    self._session.clients,
+                    Subscriptions(error_mask=mask),
+                ):
+                    await self._set_mask(self._subscription(caps, mask))
+                    yield reports
                 return
             previous = await self._mask()
 
@@ -567,8 +576,12 @@ class ErrorReporting(_Management):
                     await self._set_mask(previous)
 
             try:
-                await self._set_mask(mask)
-                yield reports
+                async with protect(
+                    self._session.clients,
+                    Subscriptions(error_mask=mask),
+                ):
+                    await self._set_mask(mask)
+                    yield reports
             except BaseException as err:
                 try:
                     await restore()
@@ -623,6 +636,21 @@ class BridgeManagement(_Management):
             ),
         )
 
+    async def subscriptions(self) -> SubscriptionState:
+        """Read enabled streams and the MCU union of unexpired client requests."""
+        reply = await self._exchange(
+            _ExtensionCommand(
+                TrpcService.REQUEST,
+                BridgeMethod.NORMAL_SUBSCRIPTIONS,
+                payload=b"",
+            ),
+        )
+        state = SubscriptionState.decode(reply.extra)
+        if reply.method_id != BridgeMethod.NORMAL_SUBSCRIPTIONS or state is None:
+            msg = "invalid Normal subscriptions response"
+            raise ProtocolError(msg)
+        return state
+
     async def _directory_exchange(
         self,
         method: BridgeMethod,
@@ -643,11 +671,14 @@ class BridgeManagement(_Management):
         self,
     ) -> AsyncIterator[AsyncIterator[BlockCacheSnapshot | CachedBlock | CacheRemoval]]:
         """Follow a snapshot and ordered changes without polling tN4."""
-        async with watch_directory(
-            self._session,
-            BridgeMethod.NORMAL_BLOCK_CACHE,
-            self.block_cache.follow,
-        ) as stream:
+        async with (
+            protect(self._session.clients, Subscriptions(block_cache=True)),
+            watch_directory(
+                self._session,
+                BridgeMethod.NORMAL_BLOCK_CACHE,
+                self.block_cache.follow,
+            ) as stream,
+        ):
             yield stream
 
     @asynccontextmanager
@@ -655,11 +686,14 @@ class BridgeManagement(_Management):
         self,
     ) -> AsyncIterator[AsyncIterator[StatusSnapshot | CachedStatus | CacheRemoval]]:
         """Subscribe to MCU operating samples, without initiating a tN4 query."""
-        async with watch_directory(
-            self._session,
-            BridgeMethod.NORMAL_STATUS_CACHE,
-            self.status_cache.follow,
-        ) as stream:
+        async with (
+            protect(self._session.clients, Subscriptions(status_cache=True)),
+            watch_directory(
+                self._session,
+                BridgeMethod.NORMAL_STATUS_CACHE,
+                self.status_cache.follow,
+            ) as stream,
+        ):
             yield stream
 
     @asynccontextmanager
@@ -667,12 +701,15 @@ class BridgeManagement(_Management):
         self,
     ) -> AsyncIterator[AsyncIterator[PresenceSnapshot | PresenceEvent]]:
         """Subscribe before walking the MCU directory; leave shared reports enabled."""
-        async with watch_directory(
-            self._session,
-            BridgeMethod.NORMAL_PRESENCE,
-            # Keep the last delivered membership across subscription retries.
-            partial(self.presence.follow, known=set()),
-        ) as stream:
+        async with (
+            protect(self._session.clients, Subscriptions(presence=True)),
+            watch_directory(
+                self._session,
+                BridgeMethod.NORMAL_PRESENCE,
+                # Keep the last delivered membership across subscription retries.
+                partial(self.presence.follow, known=set()),
+            ) as stream,
+        ):
             yield stream
 
     async def _traffic_request(self, body: bytes) -> bytes:
@@ -1557,7 +1594,11 @@ class BridgeManagement(_Management):
                     if mask & ~before.port_mask:
                         msg = "enable monitoring on the requested trace ports first"
                         raise ProtocolError(msg)
-                    yield NormalNativeSession(self, peers)
+                    async with protect(
+                        self._session.clients,
+                        Subscriptions(trace_mask=mask),
+                    ):
+                        yield NormalNativeSession(self, peers)
                     after = await self._trace_state()
                     if mask & ~after.port_mask:
                         msg = "requested ports stopped tracing during capture"
@@ -1615,8 +1656,12 @@ class BridgeManagement(_Management):
                     trace.gateway_drops = self._drop_delta(before, after)
 
             try:
-                await self._set_trace_mask(request)
-                yield
+                async with protect(
+                    self._session.clients,
+                    Subscriptions(trace_mask=mask),
+                ):
+                    await self._set_trace_mask(request)
+                    yield
             except BaseException as err:
                 try:
                     await finish()

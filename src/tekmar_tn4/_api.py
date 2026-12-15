@@ -240,7 +240,7 @@ from .presence import (
     PresenceSnapshot,
     PresenceStats,
 )
-from .protocol.bridge import ClientRole
+from .protocol.bridge import ClientRole, Subscriptions, SubscriptionState
 from .protocol.packet import (
     TYPE_DISPLAY,
     TYPE_GENERAL,
@@ -794,6 +794,8 @@ __all__ = [
     "Stock485Record",
     "StockFirmwareError",
     "StoredSetpointTarget",
+    "SubscriptionState",
+    "Subscriptions",
     "SyncMode",
     "SystemSchedule",
     "TankStatus",
